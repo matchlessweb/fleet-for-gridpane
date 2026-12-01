@@ -296,7 +296,7 @@ export function Masthead() {
           const { recovered, audited, scanned, pruned, errorCount } = finalSummary;
           const unread = scanned - audited;
 
-          if (pruned > 0) log(`Removed ${pruned} orphaned domain(s) no longer present in GridPane.`);
+          if (pruned > 0) log(`Removed ${pruned} site and server record(s) no longer present in GridPane.`);
           log(`Re-indexed ${recovered} schedules across ${audited} of ${scanned} sites.`);
           if (typeof finalSummary.subrequests === "number") log(`Final pass spent ${finalSummary.subrequests} subrequests.`);
           if (unread > 0) log(`WARNING: ${unread} site(s) were not read this run.`);

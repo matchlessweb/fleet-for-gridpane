@@ -27,6 +27,10 @@ const SECONDS = {
   "drift:test": 1781,
   // Not reached in that run: estimates. The OPcache suite gains a php install where it runs.
   "doctor:test": 100, "opcache:test": 120,
+  // Measured on the runner on 2026-11-30.
+  "wafrefresh:test": 229,
+  // Not run there yet: an estimate, four times a recent Mac.
+  "serverretire:test": 70,
 };
 const DEFAULT_SECONDS = 20;
 

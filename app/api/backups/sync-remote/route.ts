@@ -3,6 +3,7 @@ import { getPatchstackProtection, screenPatchstackResponse } from "../../../../p
 import { createClient } from "@supabase/supabase-js";
 import { refuseUnlessStrong } from "@/lib/api-guard";
 import { cachingColumns, cachingFromRecord } from "@/lib/site-caching";
+import { listTotal, planRetirement, refusal, retireServers, RETIRE_CALLS, type RetireDb } from "@/lib/server-retire";
 import { ago, closeSyncRun, finishedStatus, openSyncRun, touchSyncRun, type SyncDb, type SyncProgress } from "@/lib/sync-runs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300; // Allow up to 5 minutes to ride out GridPane 429 rate limits
@@ -286,6 +287,9 @@ export async function POST(req: Request) {
           subrequests + reserve >= SUBREQUEST_BUDGET ||
           Date.now() - startedAt > TIME_BUDGET_MS;
 
+        // How many GridPane says each list holds: what proves a list complete.
+        const listTotals = new Map<string, number | null>();
+
         const fetchAllPages = async (baseUrl: string, typeName: string) => {
            let allItems: GridPaneRecord[] = [];
            let page = 1;
@@ -318,6 +322,7 @@ export async function POST(req: Request) {
               const json = await res.json().catch(() => ({}));
               const items = Array.isArray(json.data) ? json.data : (Array.isArray(json.data?.data) ? json.data.data : []);
               allItems = allItems.concat(items);
+              listTotals.set(typeName, listTotal(json));
 
               lastPage = json.meta?.last_page || json.last_page || 1;
               if (lastPage > 1) {
@@ -333,6 +338,10 @@ export async function POST(req: Request) {
         // skips straight to the audit loop and spends its whole budget there.
         if (!isResume) {
 
+        // Servers GridPane no longer lists are removed after the site list is in
+        // (stage 2), because that list is half the proof. See lib/server-retire.ts.
+        let storedServers: { id: number; label: string }[] = [];
+
         // Stage 1: The Server Matrix
         sendState({ type: "progress", completed: 0, total: 100, recovered: 0, errors: 0, msg: "Auditing Remote Servers Matrix..." });
 
@@ -340,23 +349,16 @@ export async function POST(req: Request) {
 
         if (remoteServers && Array.isArray(remoteServers)) {
            if (remoteServers.length === 0) {
-              sendState({ type: "log", msg: "[Guard] Remote server list came back empty — skipping ghost prune to protect local data." });
+              errorCount++;
+              sendState({ type: "error", msg: "[Guard] Remote server list came back empty, so no server was removed." });
            } else {
            const remoteServerIds = remoteServers.map((s) => Number(s.id));
            spend();
-           const { data: localServers } = await supabase.from("servers").select("id, cpu, ram");
+           const { data: localServers, error: localServersError } = await supabase.from("servers").select("id, label, cpu, ram");
+           if (localServersError) throw new SyncFailure(`Could not read the stored servers: ${localServersError.message}`);
            if (localServers) {
               const localServerIds = localServers.map(s => Number(s.id));
-              const ghostIds = localServerIds.filter(id => !remoteServerIds.includes(id));
-              if (ghostIds.length > 1 && ghostIds.length > localServerIds.length * 0.2) {
-                 sendState({ type: "error", msg: `[Guard] Refusing to prune ${ghostIds.length}/${localServerIds.length} servers — exceeds the 20% sanity threshold, so no deletions were performed. Verify the GridPane token/API before re-running.` });
-              } else if (ghostIds.length > 0) {
-                 spend();
-                 const { error: srvDelError } = await supabase.from("servers").delete().in("id", ghostIds);
-                 if (srvDelError) throw new SyncFailure(`Servers GridPane no longer lists were not removed: ${srvDelError.message}`);
-                 prunedCount += ghostIds.length;
-                 sendState({ type: "log", msg: `Pruned ${ghostIds.length} ghost server(s).` });
-              }
+              storedServers = localServers.map((s) => ({ id: Number(s.id), label: String(s.label ?? s.id) }));
 
               // Seed entirely new servers (canonical column mapping mirrors scripts/sync-gridpane.ts)
               const existingMap = new Map(localServers.map((ls) => [Number(ls.id), ls]));
@@ -405,12 +407,15 @@ export async function POST(req: Request) {
               }
            }
            }
+        } else {
+           // The reason is in the lines above. Without this list no server is added or removed.
+           errorCount++;
         }
 
         await report({ phase: "sites", servers_saved: Array.isArray(remoteServers) ? remoteServers.length : null });
 
         // Stage 2: The Site Matrix
-        sendState({ type: "progress", completed: 0, total: 100, recovered: 0, errors: 0, msg: "Auditing Active Web Clusters..." });
+        sendState({ type: "progress", completed: 0, total: 100, recovered: 0, errors: errorCount, msg: "Auditing Active Web Clusters..." });
 
         const remoteSites = await fetchAllPages("https://my.gridpane.com/oauth/api/v1/site", "Sites");
 
@@ -420,7 +425,8 @@ export async function POST(req: Request) {
 
         if (Array.isArray(remoteSites)) {
            if (remoteSites.length === 0) {
-              sendState({ type: "log", msg: "[Guard] Remote site list came back empty — skipping ghost prune to protect local data." });
+              errorCount++;
+              sendState({ type: "error", msg: "[Guard] Remote site list came back empty, so no site or server was removed." });
            } else {
            const remoteSiteIds = remoteSites.map((s) => Number(s.id));
            spend();
@@ -429,9 +435,10 @@ export async function POST(req: Request) {
            if (localSites) {
               const localSiteIds = localSites.map(s => Number(s.id));
               const ghostIds = localSiteIds.filter(id => !remoteSiteIds.includes(id));
-              // Half, not the 20% used for servers: clearing the old copies after
-              // moving a whole server is a routine prune.
+              // Half, because clearing the old copies after moving a whole server is
+              // a routine prune. Servers have their own rule: lib/server-retire.ts.
               if (ghostIds.length > 1 && ghostIds.length > localSiteIds.length * 0.5) {
+                 errorCount++;
                  sendState({ type: "error", msg: `[Guard] Refusing to prune ${ghostIds.length}/${localSiteIds.length} sites — more than half the stored sites, so no deletions were performed. Verify the GridPane token/API before re-running.` });
               } else if (ghostIds.length > 0) {
                  spend();
@@ -483,6 +490,35 @@ export async function POST(req: Request) {
                   const addresses = new Set(activeSitesPayload.map((p) => String(p.url))).size;
                   const doubled = activeSitesPayload.length - addresses;
                   sendState({ type: "log", msg: `Saved ${activeSitesPayload.length} site records: ${addresses} addresses${doubled > 0 ? `, ${doubled} of them also on a second server` : ""}.` });
+              }
+
+              // Servers GridPane no longer has. Read what is stored on them only
+              // now: the site list above has just been saved.
+              const listedServers = new Set((remoteServers ?? []).map((s) => Number(s.id)));
+              const missing = storedServers.filter((s) => !listedServers.has(s.id));
+              if (remoteServers && remoteServers.length > 0 && missing.length > 0) {
+                 spend();
+                 const { data: onThem, error: onThemError } = await supabase.from("sites").select("server_id").in("server_id", missing.map((s) => s.id));
+                 if (onThemError) throw new SyncFailure(`Could not read the sites on servers GridPane no longer lists: ${onThemError.message}`);
+                 const names = new Map(storedServers.map((s) => [s.id, s.label]));
+                 const plan = planRetirement({
+                    storedServers: storedServers.map((s) => s.id),
+                    servers: { items: remoteServers, total: listTotals.get("Servers") ?? null },
+                    sites: { items: remoteSites, total: listTotals.get("Sites") ?? null },
+                    storedSiteServers: (onThem ?? []).map((r) => Number(r.server_id)),
+                 });
+                 const refused = refusal(plan, names);
+                 if (refused) {
+                    errorCount++;
+                    sendState({ type: "error", msg: `[Guard] ${refused}` });
+                 }
+                 if (plan.retire.length > 0) {
+                    spend(RETIRE_CALLS);
+                    const failedAt = await retireServers(supabase as unknown as RetireDb, plan.retire);
+                    if (failedAt) throw new SyncFailure(`Servers GridPane no longer lists were not removed (${failedAt}). Run the sync again to finish.`);
+                    prunedCount += plan.retire.length;
+                    sendState({ type: "log", msg: `Removed ${plan.retire.length} server(s) GridPane no longer has: ${plan.retire.map((id) => names.get(id) ?? id).join(", ")}.` });
+                 }
               }
            }
            }

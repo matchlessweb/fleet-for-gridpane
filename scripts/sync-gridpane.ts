@@ -3,6 +3,7 @@ import * as dotenv from 'dotenv';
 import { resolve } from 'path';
 import { scheduleField } from "../lib/backup-schedules.ts";
 import { cachingColumns, cachingFromRecord } from "../lib/site-caching.ts";
+import { listTotal, planRetirement, refusal, retireServers, type RetireDb } from "../lib/server-retire.ts";
 import { ago, closeSyncRun, finishedStatus, openSyncRun, touchSyncRun, type SyncDb, type SyncProgress } from "../lib/sync-runs.ts";
 
 // Load .env.local mapped environment variables
@@ -93,6 +94,9 @@ async function finish(status: "complete" | "partial" | "failed" | "stopped", pro
  */
 type GridPaneRecord = { id: number | string; [field: string]: unknown };
 
+/** How many GridPane says each list holds: what proves a list complete. */
+const listTotals = new Map<string, number | null>();
+
 async function fetchAllPages<T = GridPaneRecord>(endpoint: string): Promise<T[]> {
   const allData: T[] = [];
   let currentPage = 1;
@@ -130,6 +134,7 @@ async function fetchAllPages<T = GridPaneRecord>(endpoint: string): Promise<T[]>
     const lastPage = json?.meta?.last_page ?? json?.last_page ?? null;
 
     allData.push(...currentPayload);
+    listTotals.set(endpoint, listTotal(json));
 
     // Prefer the authoritative page count; fall back to the short-page heuristic.
     if (lastPage !== null) {
@@ -170,6 +175,9 @@ async function syncGridPane() {
     console.warn(`[!] This sync is not recorded, so the app cannot show it: ${opened.error}`);
     console.warn("    Apply supabase/migrations/20261124000000_sync_runs.sql (SETUP.md, step 4).");
   }
+
+  // What the sync would not remove: each is said where it happens, and counted in the sync's record.
+  let refusals = 0;
 
   // 1. Sync Servers
   const rawServers = await fetchAllPages("server");
@@ -342,6 +350,31 @@ async function syncGridPane() {
     if (storedCount !== mappedSites.length) {
       throw new SyncWriteError(`Sites table holds ${storedCount} rows but GridPane lists ${mappedSites.length}.`);
     }
+
+    // Servers GridPane no longer has, once the site list is saved: it is half the proof.
+    const { data: storedServers, error: storedErr } = await supabase.from('servers').select('id, label');
+    if (storedErr) throw new SyncWriteError(`Could not read the stored servers: ${storedErr.message}`);
+    const listedServers = new Set(rawServers.map((s) => Number(s.id)));
+    const missing = (storedServers ?? []).map((s) => Number(s.id)).filter((id) => !listedServers.has(id));
+    if (missing.length > 0) {
+      const { data: onThem, error: onThemErr } = await supabase.from('sites').select('server_id').in('server_id', missing);
+      if (onThemErr) throw new SyncWriteError(`Could not read the sites on servers GridPane no longer lists: ${onThemErr.message}`);
+      const names = new Map((storedServers ?? []).map((s) => [Number(s.id), String(s.label ?? s.id)]));
+      const plan = planRetirement({
+        storedServers: (storedServers ?? []).map((s) => Number(s.id)),
+        servers: { items: rawServers, total: listTotals.get("server") ?? null },
+        sites: { items: rawSites, total: listTotals.get("site") ?? null },
+        storedSiteServers: (onThem ?? []).map((r) => Number(r.server_id)),
+      });
+      const refused = refusal(plan, names);
+      if (refused) {
+        refusals++;
+        console.warn(`[!] ${refused}`);
+      }
+      const failedAt = await retireServers(supabase as unknown as RetireDb, plan.retire);
+      if (failedAt) throw new SyncWriteError(`Servers GridPane no longer lists were not removed (${failedAt}). Run the sync again to finish.`);
+      if (plan.retire.length > 0) console.log(`Removed ${plan.retire.length} server(s) GridPane no longer has: ${plan.retire.map((id) => names.get(id) ?? id).join(', ')}.`);
+    }
   }
 
   // 4. Sync Backup Schedules natively bound directly to Site objects
@@ -355,7 +388,7 @@ async function syncGridPane() {
 
     for (const [index, site] of rawSites.entries()) {
       if (index > 0 && index % 10 === 0) {
-        await report({ sites_done: index, sites_read: index - detailFailures, schedules: mappedBackups.length, errors: detailFailures });
+        await report({ sites_done: index, sites_read: index - detailFailures, schedules: mappedBackups.length, errors: detailFailures + refusals });
       }
       // Pace just under the 12/min endpoint budget. A short fixed delay (1.5s,
       // ~40/min) is over triple the cap: the run would 429 after ~12 sites and
@@ -466,11 +499,11 @@ async function syncGridPane() {
     }
 
     const sitesRead = rawSites.length - detailFailures;
-    const status = finishedStatus({ sitesTotal: rawSites.length, sitesRead, errors: 0 });
+    const status = finishedStatus({ sitesTotal: rawSites.length, sitesRead, errors: refusals });
     await finish(status, {
       sites_total: rawSites.length, sites_done: rawSites.length, sites_read: sitesRead,
-      schedules: mappedBackups.length, errors: detailFailures,
-      message: status === "complete" ? `Read all ${rawSites.length} sites.` : `Read ${sitesRead} of ${rawSites.length} sites; ${detailFailures} not read.`,
+      schedules: mappedBackups.length, errors: detailFailures + refusals,
+      message: status === "complete" ? `Read all ${rawSites.length} sites.` : `Read ${sitesRead} of ${rawSites.length} sites${detailFailures ? `; ${detailFailures} not read` : ""}${refusals ? `; ${refusals} error(s)` : ""}.`,
     });
     if (detailFailures > 0) {
       console.log(`\nSync finished, except ${detailFailures} site(s) that could not be read (the [!] lines above). What was read is saved. Run it again in a few minutes to read the rest.`);
