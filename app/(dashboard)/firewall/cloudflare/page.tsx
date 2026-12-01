@@ -5,7 +5,7 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import { Callout, Figure, Figures, PageHeader, PanelHeader, Select, Skeleton } from "@/components/ui";
 import { FirewallTabs } from "@/components/security/firewall-tabs";
-import { RunMissing, RunStamp, RunStampSkeleton, useLatestWafRun } from "@/components/cloudflare/run-stamp";
+import { RunMissing, RunStamp, RunStampSkeleton, useLatestWafRun, useWafRefreshes } from "@/components/cloudflare/run-stamp";
 import { FindingsList, ZonePills, zoneHref } from "@/components/cloudflare/zone-posture";
 import {
   KLASS_META,
@@ -121,6 +121,7 @@ function ZoneRow({ zone, sites, showFindings }: { zone: ZoneSummary; sites: Site
 export default function CloudflareWafPage() {
   const supabase = useMemo(() => createClient(), []);
   const runState = useLatestWafRun();
+  const refresh = useWafRefreshes();
   const [zones, setZones] = useState<ZoneSummary[] | null>(null);
   const [sites, setSites] = useState<SiteRef[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -170,7 +171,8 @@ export default function CloudflareWafPage() {
     return out;
   }, [shown]);
 
-  if (runState.status === "loading" || zones === null) {
+  // The refresh record is waited for too, so a notice does not push the page down after it has drawn.
+  if (runState.status === "loading" || zones === null || refresh === null) {
     return (
       <div className="flex flex-col gap-8">
         <div className="flex flex-col gap-4">
@@ -216,7 +218,7 @@ export default function CloudflareWafPage() {
         <FirewallTabs />
       </div>
 
-      <RunStamp run={run} />
+      <RunStamp run={run} refresh={refresh} />
 
       {(error || countMismatch) && (
         <Callout tone="danger" title={error ? "The zone list could not be read" : "The zone list is incomplete"}>

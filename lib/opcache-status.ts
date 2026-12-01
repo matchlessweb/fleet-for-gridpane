@@ -156,6 +156,17 @@ export function recentHitRate(row: PhpOpcacheRow): { rate: number; requests: num
   return { rate: pct(hits, requests), requests, minutes };
 }
 
+/**
+ * Misses that were not a file's first load. A file has to be loaded and compiled
+ * once before the cache can hold it, so with few visitors filling the cache is
+ * most of the traffic and the plain hit rate looks poor with nothing wrong. PHP
+ * starts its counters again whenever it empties the cache, so every file in the
+ * cache is one first load among these misses.
+ */
+export function repeatMisses(live: OpcLive): number {
+  return Math.max(0, live.misses - live.scripts);
+}
+
 /** Minutes since PHP last started or emptied its cache, whichever is later. */
 export function minutesRunning(live: OpcLive, now: Date): number | null {
   const times = [live.start, live.last_restart].filter((t): t is string => Boolean(t)).map((t) => new Date(t).getTime());
@@ -393,23 +404,29 @@ export function findings(row: PhpOpcacheRow, now: Date): Finding[] {
 
   // Hit rate, once PHP has been up long enough for it to mean something
   if (!settling(live, now)) {
+    // Judged without first loads: see repeatMisses. At most that many of the
+    // recent misses can have been anything else.
     const recent = recentHitRate(row);
-    const life = lifetimeHitRate(live);
-    if (recent && recent.rate < HIT_RATE_WARN_PCT) {
+    const repeats = repeatMisses(live);
+    const life = live.hits + repeats > 0 ? pct(live.hits, live.hits + repeats) : null;
+    const recentHits = recent && row.prev ? live.hits - row.prev.hits : 0;
+    const recentRepeats = recent && row.prev ? Math.min(live.misses - row.prev.misses, repeats) : 0;
+    const recentRate = recentHits + recentRepeats >= RECENT_MIN_REQUESTS ? pct(recentHits, recentHits + recentRepeats) : null;
+    if (recent && recentRate !== null && recentRate < HIT_RATE_WARN_PCT) {
       out.push({
         key: "hit-rate",
         tone: "warn",
         title: "Many requests are missing the cache",
-        detail: `In the last ${recent.minutes} minutes ${pctText(recent.rate)} of PHP file loads came from the cache; a healthy cache is above 99%. ${
+        detail: `In the last ${recent.minutes} minutes ${pctText(recentRate)} of PHP file loads came from the cache, not counting each file’s first load; a healthy cache is above 99%. ${
           out.some((f) => f.key === "memory" || f.key === "files") ? "The full cache above is the likely cause." : "Code that changes on every request, or a cache that was just emptied, can cause this."
         }`,
       });
-    } else if (!recent && life !== null && life < HIT_RATE_WARN_PCT && live.hits + live.misses >= 10_000) {
+    } else if (!recent && life !== null && life < HIT_RATE_WARN_PCT && live.hits + repeats >= 10_000) {
       out.push({
         key: "hit-rate",
         tone: "warn",
         title: "Many requests are missing the cache",
-        detail: `Since PHP started, ${pctText(life)} of PHP file loads came from the cache; a healthy cache is above 99%.`,
+        detail: `Since PHP started, ${pctText(life)} of PHP file loads came from the cache, not counting each file’s first load; a healthy cache is above 99%.`,
       });
     }
   }

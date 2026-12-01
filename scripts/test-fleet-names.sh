@@ -33,7 +33,8 @@
 #    into this repository; that one line is allowed and checked. The same job
 #    now takes the inventory a second time when the first one fails (the
 #    baseline did that only after a refused ingest): its loop is held to one
-#    fixed shape and read as the baseline's. The one line each new
+#    fixed shape and read as the baseline's. It also records how each run
+#    ended, in four pieces held to one fixed text each. The one line each new
 #    program adds, its own "was I filled in?" check, is held to one fixed shape
 #    and then set aside. Three later changes are held the same way and read as
 #    the baseline's: the host-key options every script takes from
@@ -262,7 +263,10 @@ if [ "$CONTROLS" = 1 ]; then
     try "a script spells out the baseline's folder again"             C fleet-server-restore.sh 's/"\$FLEET_OUT"\/\*-server-snapshots/"$ENV{OBK}"\/*-server-snapshots/'
     try "the daily job's inventory script is outside the repository"  C waf-refresh.sh 's/\$REPO\/scripts\/waf-inventory\.py\}/\$HOME\/waf-inventory.py}/'
     try "the daily job gains a command the baseline did not have"     C waf-refresh.sh 's/^(GENERATOR=.*)$/$1\nGENERATOR_ARGS="--all"/m'
-    try "the daily job stops at the first failed inventory, as it did" C waf-refresh.sh 's/^  if ! python3 "\$GENERATOR" --out "\$OUT"; then\n    why="the inventory script failed"\n  elif \[ ! -s "\$OUT\/report\.json" \]; then\n    stop "the inventory wrote no report\.json"\n  elif (node [^\n]*); then\n    break\n  else\n    why="the ingest refused this run"\n  fi\n/  python3 "\$GENERATOR" --out "\$OUT" || stop "the inventory script failed"\n  [ -s "\$OUT\/report.json" ] || stop "the inventory wrote no report.json"\n  $1 && break\n  why="the ingest refused this run"\n/m'
+    try "the daily job stops at the first failed inventory, as it did" C waf-refresh.sh 's/^  python3 "\$GENERATOR" --out "\$OUT" 2>.*?\n  elif \[ ! -s "\$OUT\/report\.json" \]; then\n    stop "the inventory wrote no report\.json"\n  elif (node [^\n]*); then\n    break\n  else\n    why="the ingest refused this run"\n  fi\n/  python3 "\$GENERATOR" --out "\$OUT" || stop "the inventory script failed"\n  [ -s "\$OUT\/report.json" ] || stop "the inventory wrote no report.json"\n  $1 && break\n  why="the ingest refused this run"\n/ms'
+    try "recording how a run ended gains a command"                   C waf-refresh.sh 's/^(record\(\) \{)$/$1\n  rm -rf "\$RUN"/m'
+    try "the daily job records a run that it did not load as loaded"  C waf-refresh.sh 's/record failed "/record loaded "/'
+    try "the daily job no longer clears the outcome of an earlier run" C waf-refresh.sh 's/^(OUTCOME="\$RUN\/refresh-outcome\.json"); rm -f "\$OUTCOME"$/$1/m'
     try "the daily job's second try gains a command"                  C waf-refresh.sh 's/^(  sleep "\$PAUSE")$/$1\n  rm -rf "\$OUT"/m'
     try "a live apply asks for its token under another name"          C fleet-fail2ban-apply.sh 's/fleet_cf_token "f2b-/fleet_cf_token "f2b./'
     try "the token proof hands the token to ssh as an argument"       C fleet-fail2ban-token-proof.sh 's/^(\$BODY" "\$ZONE" "\$ZID")$/$1 "\$SERVER_TOKEN"/m'
@@ -529,21 +533,61 @@ PAUSE="${WAF_REFRESH_RETRY_SECONDS:-60}"
 case "$PAUSE" in ''|*[!0-9]*) stop "WAF_REFRESH_RETRY_SECONDS must be a whole number of seconds" ;; esac
 attempt=1
 while :; do
-  if ! python3 "$GENERATOR" --out "$OUT"; then
+  rm -f "$OUTCOME"; DETAIL="" REASON=""
+  python3 "$GENERATOR" --out "$OUT" 2>"$RUN/inventory-errors.txt"; inventory=$?
+  cat "$RUN/inventory-errors.txt" >&2
+  if [ "$inventory" -ne 0 ]; then
     why="the inventory script failed"
+    # Its first line of complaint. It never prints the token; the recorder hides
+    # anything that looks like a key all the same.
+    DETAIL="$(grep -m1 -E '^(ABORT|could not read|zone list failed)' "$RUN/inventory-errors.txt" | cut -c1-300)"
   elif [ ! -s "$OUT/report.json" ]; then
     stop "the inventory wrote no report.json"
-  elif node --experimental-strip-types --no-warnings scripts/ingest-waf-report.ts "$RUN" --unattended $DRY; then
+  elif node --experimental-strip-types --no-warnings scripts/ingest-waf-report.ts "$RUN" --unattended --outcome "$OUTCOME" $DRY; then
     break
   else
     why="the ingest refused this run"
   fi
+  REASON="$why, twice"
   [ "$attempt" -ge 2 ] && stop "$why twice (reason above). Run folder kept: $RUN"
   attempt=$((attempt + 1))
   say "$why; taking the inventory once more in $PAUSE seconds"
   sleep "$PAUSE"
 done
 RETRYLOOP
+    # The same job records how each run ended, for the WAF pages. The baseline recorded nothing. What was added
+    # outside the loop is these four pieces, each held to this exact text; they are taken out for the comparison
+    # only where all four are exactly this and are there once.
+    cat > "$T/record-run" <<'RECORDRUN'
+RUN="" OUTCOME="" DETAIL="" REASON=""
+record() {
+  [ -n "$DRY" ] && return 0
+  [ -f "$REPO/scripts/record-waf-refresh.ts" ] && command -v node >/dev/null 2>&1 || return 0
+  if [ -n "$OUTCOME" ] && [ -s "$OUTCOME" ] && command -v python3 >/dev/null 2>&1; then
+    python3 "$REPO/scripts/waf-hold-reasons.py" "$OUTCOME" || say "Cloudflare's audit log was not asked why (reason above)"
+  fi
+  ( cd "$REPO" && node --experimental-strip-types --no-warnings scripts/record-waf-refresh.ts \
+      --status "$1" --reason "${2:-}${DETAIL:+: $DETAIL}" --run "$RUN" --outcome "$OUTCOME" ) ||
+    say "how this run ended could not be recorded for the WAF pages (reason above)"
+}
+RECORDRUN
+    record_pieces() {  # check <file>: are the four there, once each. put-back <file>: take them out, if they are.
+        python3 - "$1" "$2" "$T/record-run" <<'RECPIECES'
+import sys
+what, p, want = sys.argv[1:4]
+text = open(p).read()
+pieces = [(open(want).read(), ""),
+          ('; record failed "${REASON:-$*}"; exit 1; }\n', '; exit 1; }\n'),
+          ('OUTCOME="$RUN/refresh-outcome.json"; rm -f "$OUTCOME"\n', ""),
+          ('\nrecord loaded\n', "\n")]
+if any(text.count(now) != 1 for now, _ in pieces):
+    sys.exit(1)
+if what == "put-back":
+    for now, was in pieces:
+        text = text.replace(now, was)
+    open(p, "w").write(text)
+RECPIECES
+    }
     put_back_retry_loop() {  # <file> <the baseline's file>
         python3 - "$1" "$2" "$T/retry-loop" <<'PUTLOOP'
 import re, sys
@@ -641,7 +685,7 @@ PUTHARD
         # provision-agent-tokens.sh used to RUN the settings file to get two values out of it. It reads them as text
         # now (scripts/test-env-file.sh proves that). Put the baseline's five lines back for this comparison only.
         [ "$f" != provision-agent-tokens.sh ] || put_back_env_lines "$T/s-new.sh"
-        [ "$f" != waf-refresh.sh ] || put_back_retry_loop "$T/s-new.sh" "$OLD/scripts/$f"
+        [ "$f" != waf-refresh.sh ] || { put_back_retry_loop "$T/s-new.sh" "$OLD/scripts/$f"; record_pieces put-back "$T/s-new.sh"; }
         hardened="$hardened $(put_back_hardening "$T/s-new.sh" "$f" "$OLD/scripts/$f")"
         canon "$OLD/scripts/$f" > "$T/s-old" && canon "$T/s-new.sh" > "$T/s-new" || { sbad="$sbad $f(not-a-program)"; continue; }
         # The only lines allowed to differ are ones that print a made-up example to the person at the keyboard.
@@ -666,6 +710,9 @@ PUTHARD
     yes "C4 the daily WAF job tries twice whichever half failed: its loop is the one fixed text, and the baseline's loop is not in it" "$(loop_is "$NEW/scripts/waf-refresh.sh" && [ "$(grep -c '^while :; do$' "$NEW/scripts/waf-refresh.sh")" = 1 ] && ! grep -qF '|| stop "the inventory script failed"' "$NEW/scripts/waf-refresh.sh" && echo 1 || echo 0)"
     cp "$NEW/scripts/waf-refresh.sh" "$T/loop-control.sh"; put_back_retry_loop "$T/loop-control.sh" "$OLD/scripts/waf-refresh.sh"
     yes "C4 control: with the baseline's loop put back, that check fails and the baseline's own line is there" "$(! loop_is "$T/loop-control.sh" && grep -qF '|| stop "the inventory script failed"' "$T/loop-control.sh" && echo 1 || echo 0)"
+    yes "C4 the daily WAF job records how a run ended in four fixed pieces, and nothing else outside its loop was added for it" "$(record_pieces check "$NEW/scripts/waf-refresh.sh" && echo 1 || echo 0)"
+    cp "$NEW/scripts/waf-refresh.sh" "$T/record-control.sh"; record_pieces put-back "$T/record-control.sh"
+    yes "C4 control: with those pieces taken out, that check fails and no record is left outside the loop" "$(! record_pieces check "$T/record-control.sh" && ! grep -vE '^ *#' "$T/record-control.sh" | grep -qE '(^|[; ])record (failed|loaded)|^record\(\)' && echo 1 || echo 0)"
     yes "C4 the daily WAF job needs the tools it needed, less the baseline's own token helper" "$([ "$(grep -c '^for tool in ' "$NEW/scripts/waf-refresh.sh")" = 1 ] && grep -qxF 'for tool in python3 node curl; do' "$NEW/scripts/waf-refresh.sh" && echo 1 || echo 0)"
     # The folder: every script that keeps something on this machine reads it with the same one line, which
     # calls the one function in lib-fleet-output.sh; none reads the setting for itself, none spells a

@@ -27,16 +27,19 @@
  *     (unless --allow-shrink) — that is a failed inventory, not a fleet change.
  *
  * Flags: --dry-run, --latest, --allow-older, --allow-shrink, --unattended,
- *        --generated <ISO time> (override the file's modified time)
+ *        --generated <ISO time> (override the file's modified time),
+ *        --outcome <file> (the daily job: when nothing is loaded, write why to
+ *        this file as JSON; scripts/waf-refresh.sh hands it to the recorder)
  */
 import { createClient } from "@supabase/supabase-js";
 import * as dotenv from "dotenv";
 import { createHash } from "node:crypto";
-import { existsSync, readFileSync, readdirSync, statSync } from "node:fs";
+import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { unattendedHolds, validateReport, type ReportZone } from "../lib/cloudflare-waf.ts";
+import { validateReport, type ReportZone } from "../lib/cloudflare-waf.ts";
+import { heldLine, heldZones, type RefreshOutcome } from "../lib/waf-refresh.ts";
 
 // The output folder, found the same way as fleet_output_dir in
 // scripts/lib-fleet-output.sh: the environment, then the settings file, then
@@ -61,8 +64,19 @@ function outputDir(): string {
 }
 const BACKUPS = outputDir();
 
-function fail(msg: string): never {
+/** Where --outcome says to write why nothing was loaded. Read first: fail() needs it. */
+const outcomeAt = process.argv.indexOf("--outcome");
+const outcomeFile = outcomeAt === -1 ? undefined : process.argv[outcomeAt + 1];
+
+function fail(msg: string, outcome: RefreshOutcome = { status: "failed", reason: msg }): never {
   console.error(`\nNOT INGESTED: ${msg}`);
+  if (outcomeFile) {
+    try {
+      writeFileSync(outcomeFile, JSON.stringify(outcome, null, 1), { mode: 0o600 });
+    } catch (e) {
+      console.error(`the reason could not be written to ${outcomeFile} (${(e as Error).message})`);
+    }
+  }
   process.exit(1);
 }
 
@@ -112,7 +126,7 @@ const valueOf = (name: string) => {
   const i = args.indexOf(name);
   return i === -1 ? undefined : args[i + 1];
 };
-const positional = args.filter((a, i) => !a.startsWith("--") && args[i - 1] !== "--generated");
+const positional = args.filter((a, i) => !a.startsWith("--") && args[i - 1] !== "--generated" && args[i - 1] !== "--outcome");
 
 const dryRun = flag("--dry-run");
 let reportPath: string;
@@ -142,7 +156,11 @@ if (problems.length > 0) {
   console.error(`report.json failed ${problems.length} check(s):`);
   for (const p of problems.slice(0, 20)) console.error(`  - ${p}`);
   if (problems.length > 20) console.error(`  … and ${problems.length - 20} more`);
-  fail("fix the inventory run, do not edit report.json by hand");
+  fail("fix the inventory run, do not edit report.json by hand", {
+    status: "failed",
+    // The problems themselves stay in the log: they can quote a rule.
+    reason: `The report failed ${problems.length} ${problems.length === 1 ? "check" : "checks"}, listed in the job's log. Fix the inventory run; do not edit report.json by hand.`,
+  });
 }
 
 // The generator writes no date inside report.json, so the run date is the
@@ -224,15 +242,18 @@ if (previous > 0 && zones.length < previous / 2 && !flag("--allow-shrink")) {
   );
 }
 
-// The daily job passes --unattended: see unattendedHolds in lib/cloudflare-waf.ts.
+// The daily job passes --unattended: see heldZones in lib/waf-refresh.ts.
 if (flag("--unattended") && previous > 0) {
-  const prior = await supabase.from("cloudflare_zones").select("name,nrules");
+  const prior = await supabase.from("cloudflare_zones").select("name,nrules,zone_id,account");
   if (prior.error) fail(`cannot read the current zones (${prior.error.message})`);
-  const holds = unattendedHolds(prior.data ?? [], zones.map((z) => ({ name: z.name, nrules: z.nrules })));
-  if (holds.length > 0) {
+  const held = heldZones(prior.data ?? [], zones.map((z) => ({ name: z.name, nrules: z.nrules })));
+  if (held.length > 0) {
+    // When the run on screen was written: the audit log is read from there.
+    const on = await supabase.from("cloudflare_waf_runs").select("generated_at").order("generated_at", { ascending: false }).order("id", { ascending: false }).limit(1);
     fail(
-      `held, nothing written. An unattended run does not accept these on its own:\n  - ${holds.join("\n  - ")}\n` +
-        `If they are real, run the ingest by hand on this run folder (without --unattended).`
+      `held, nothing written. An unattended run does not accept these on its own:\n  - ${held.map(heldLine).join("\n  - ")}\n` +
+        `If they are real, run the ingest by hand on this run folder (without --unattended).`,
+      { status: "held", reason: `${held.length} ${held.length === 1 ? "zone" : "zones"} gone or without rules`, since: on.data?.[0]?.generated_at ?? null, held }
     );
   }
 }

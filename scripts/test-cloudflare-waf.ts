@@ -13,12 +13,14 @@ import {
   sitesByZone,
   staleness,
   tie,
-  unattendedHolds,
   unmaskedLongTokens,
   validateReport,
   zoneNameForHost,
   type ReportZone,
 } from "../lib/cloudflare-waf.ts";
+import { heldLine, heldZones } from "../lib/waf-refresh.ts";
+
+const unattendedHolds = (a: Parameters<typeof heldZones>[0], b: Parameters<typeof heldZones>[1]) => heldZones(a, b).map(heldLine);
 
 let failed = 0;
 let ran = 0;

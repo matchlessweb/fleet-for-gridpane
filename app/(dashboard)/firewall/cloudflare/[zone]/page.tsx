@@ -4,7 +4,7 @@ import { use, useEffect, useMemo, useState } from "react";
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import { Callout, DetailHeader, Skeleton, buttonClasses } from "@/components/ui";
-import { RunMissing, RunStamp, RunStampSkeleton, useLatestWafRun } from "@/components/cloudflare/run-stamp";
+import { RunMissing, RunStamp, RunStampSkeleton, useLatestWafRun, useWafRefreshes } from "@/components/cloudflare/run-stamp";
 import { ZonePills, ZonePosture } from "@/components/cloudflare/zone-posture";
 import { normalizeHost, SITE_REF_COLUMNS, siteRefs, sitesByZone, type SiteRef, type ZoneDetail } from "@/lib/cloudflare-waf";
 
@@ -18,6 +18,7 @@ export default function CloudflareZonePage({ params }: { params: Promise<{ zone:
   const name = normalizeHost(decodeURIComponent(rawZone));
   const supabase = useMemo(() => createClient(), []);
   const runState = useLatestWafRun();
+  const refresh = useWafRefreshes();
   const [zone, setZone] = useState<ZoneDetail | null | undefined>(undefined);
   const [sites, setSites] = useState<SiteRef[]>([]);
   const [error, setError] = useState<string | null>(null);
@@ -78,7 +79,7 @@ export default function CloudflareZonePage({ params }: { params: Promise<{ zone:
         }
       />
 
-      {runState.status === "loading" || zone === undefined ? (
+      {runState.status === "loading" || zone === undefined || refresh === null ? (
         <>
           <RunStampSkeleton />
           <Skeleton className="h-64 w-full" />
@@ -87,7 +88,7 @@ export default function CloudflareZonePage({ params }: { params: Promise<{ zone:
         <RunMissing state={runState} />
       ) : (
         <>
-          <RunStamp run={runState.run} />
+          <RunStamp run={runState.run} refresh={refresh} />
           {error ? (
             <Callout tone="danger" title="The zone could not be read">
               <span className="[overflow-wrap:anywhere]">{error}</span>

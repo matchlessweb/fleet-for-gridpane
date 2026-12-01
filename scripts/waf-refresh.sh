@@ -37,8 +37,13 @@
 # It never forces anything. A failed inventory, a report that fails validation,
 # or a change an unattended run should not accept on its own (a zone gone, a
 # zone that lost every rule) is tried once more a minute later; if it fails
-# again, nothing is written, and the run date shown on every WAF view simply
-# gets older until a person looks.
+# again, nothing is loaded, and the run date shown on every WAF view gets older
+# until a person looks.
+#
+# How each run ended is recorded (table cloudflare_waf_refreshes), so the WAF
+# pages can say why: what is held and why Cloudflare's audit log says it changed
+# (scripts/waf-hold-reasons.py), or what failed. Recording is best effort: it
+# never changes how the run itself ends. A --dry-run records nothing.
 set -u
 
 REPO="$(cd "$(dirname "$0")/.." && pwd)"
@@ -57,7 +62,22 @@ export NVM_DIR="$HOME/.nvm"
 [ -s "$NVM_DIR/nvm.sh" ] && . "$NVM_DIR/nvm.sh" >/dev/null 2>&1
 
 say() { echo "$(date '+%Y-%m-%d %H:%M:%S')  $*"; }
-stop() { say "STOPPED: $*"; say "nothing written to the database."; exit 1; }
+stop() { say "STOPPED: $*"; say "nothing written to the database."; record failed "${REASON:-$*}"; exit 1; }
+
+# record <loaded|failed> [reason]: how this run ended, for the WAF pages. $OUTCOME,
+# when the ingest wrote it, says more than the reason given here, and that the run
+# was held rather than failed.
+RUN="" OUTCOME="" DETAIL="" REASON=""
+record() {
+  [ -n "$DRY" ] && return 0
+  [ -f "$REPO/scripts/record-waf-refresh.ts" ] && command -v node >/dev/null 2>&1 || return 0
+  if [ -n "$OUTCOME" ] && [ -s "$OUTCOME" ] && command -v python3 >/dev/null 2>&1; then
+    python3 "$REPO/scripts/waf-hold-reasons.py" "$OUTCOME" || say "Cloudflare's audit log was not asked why (reason above)"
+  fi
+  ( cd "$REPO" && node --experimental-strip-types --no-warnings scripts/record-waf-refresh.ts \
+      --status "$1" --reason "${2:-}${DETAIL:+: $DETAIL}" --run "$RUN" --outcome "$OUTCOME" ) ||
+    say "how this run ended could not be recorded for the WAF pages (reason above)"
+}
 
 say "---- WAF refresh starting (repo: $REPO)"
 for tool in python3 node curl; do
@@ -77,6 +97,7 @@ done
 RUN="$BACKUPS/$(date '+%Y-%m-%d')-waf-daily"
 OUT="$RUN/waf-inventory"
 mkdir -p "$RUN" && chmod 700 "$RUN" || stop "cannot create $RUN"
+OUTCOME="$RUN/refresh-outcome.json"; rm -f "$OUTCOME"
 
 # The generator's own output is already masked; it never prints an expression.
 #
@@ -94,15 +115,22 @@ PAUSE="${WAF_REFRESH_RETRY_SECONDS:-60}"
 case "$PAUSE" in ''|*[!0-9]*) stop "WAF_REFRESH_RETRY_SECONDS must be a whole number of seconds" ;; esac
 attempt=1
 while :; do
-  if ! python3 "$GENERATOR" --out "$OUT"; then
+  rm -f "$OUTCOME"; DETAIL="" REASON=""
+  python3 "$GENERATOR" --out "$OUT" 2>"$RUN/inventory-errors.txt"; inventory=$?
+  cat "$RUN/inventory-errors.txt" >&2
+  if [ "$inventory" -ne 0 ]; then
     why="the inventory script failed"
+    # Its first line of complaint. It never prints the token; the recorder hides
+    # anything that looks like a key all the same.
+    DETAIL="$(grep -m1 -E '^(ABORT|could not read|zone list failed)' "$RUN/inventory-errors.txt" | cut -c1-300)"
   elif [ ! -s "$OUT/report.json" ]; then
     stop "the inventory wrote no report.json"
-  elif node --experimental-strip-types --no-warnings scripts/ingest-waf-report.ts "$RUN" --unattended $DRY; then
+  elif node --experimental-strip-types --no-warnings scripts/ingest-waf-report.ts "$RUN" --unattended --outcome "$OUTCOME" $DRY; then
     break
   else
     why="the ingest refused this run"
   fi
+  REASON="$why, twice"
   [ "$attempt" -ge 2 ] && stop "$why twice (reason above). Run folder kept: $RUN"
   attempt=$((attempt + 1))
   say "$why; taking the inventory once more in $PAUSE seconds"
@@ -117,4 +145,5 @@ find "$BACKUPS" -maxdepth 1 -type d -name '20??-??-??-waf-daily' -mtime +"$KEEP_
     rm -rf "$old"
   done
 
+record loaded
 say "---- WAF refresh finished"

@@ -11,6 +11,7 @@ import {
   mbText,
   pctText,
   recentHitRate,
+  repeatMisses,
   reportStale,
   rowForSite,
   serverSummary,
@@ -134,6 +135,12 @@ const fresh = row({ live: live({ start: ago(8), hits: 800, misses: 700 }), prev:
 check("PHP reloaded 8 minutes ago: a poor hit rate is not a finding", keys(fresh), []);
 check("PHP reloaded 8 minutes ago: state and sentence", [versionMeta(fresh, NOW), healthyText(fresh, NOW)], [{ tone: "neutral", label: "Settling" }, "PHP 8.3 reloaded 8 minutes ago, so the cache is still filling and the hit rate means little yet."]);
 check("PHP reloaded 8 minutes ago and already full: still danger", versionMeta(row({ live: live({ start: ago(8), full: true }) }), NOW), { tone: "danger", label: "Full" });
+const filling = live({ scripts: 4091, hits: 8509, misses: 4093 });
+check("a quiet server still filling its cache (4,093 misses, 4,091 files cached): nothing", keys(row({ live: filling, prev: { hits: 8508, misses: 4093, at: ago(13) } })), []);
+check("  ...and only 2 of those misses were not a first load", repeatMisses(filling), 2);
+check("  ...and the same when one visit loaded 1,500 new files in the last 10 minutes", keys(row({ live: filling, prev: { hits: 8400, misses: 2593, at: ago(13) } })), []);
+check("the same counters with 400 files cached: warn (control)", keys(row({ live: live({ scripts: 400, hits: 8509, misses: 4093 }) })), ["hit-rate:warn"]);
+check("more files than misses never goes below none", repeatMisses(live({ scripts: 10, misses: 4 })), 0);
 check("poor lifetime rate with no earlier report: warn", keys(row({ live: live({ hits: 70_000, misses: 30_000 }) })), ["hit-rate:warn"]);
 
 console.log("when the live numbers are missing");

@@ -1,5 +1,6 @@
 import type { createClient } from "@/lib/supabase/client";
 import type { Database } from "@/lib/database.types";
+import { REFRESH_LOG_TARGET } from "@/lib/waf-refresh";
 
 /**
  * Action logs: one place for what an entry is called, what kind it is and what
@@ -50,7 +51,7 @@ export function logKind(log: SystemLog): LogKind {
   if (/backup synchroni[sz]ation/i.test(title) || target === "Edge Sync Controller") return "sync";
   if (/^(php |edge override|configuration failed)/i.test(title)) return "site";
   if (target === "Dashboard Auto-Resolver" || /backup schedule/i.test(log.message)) return "backup";
-  if (/^telemetry prune/i.test(title) || target === "Telemetry Retention") return "upkeep";
+  if (/^telemetry prune/i.test(title) || target === "Telemetry Retention" || target === REFRESH_LOG_TARGET) return "upkeep";
   return "other";
 }
 

@@ -37,6 +37,7 @@ import {
   type LogKind,
   type SystemLog,
 } from "@/lib/action-logs";
+import { REFRESH_LOG_TARGET } from "@/lib/waf-refresh";
 import { ConfirmDialog, EmptyState, FilterPill, IconButton, PopoverSheet, StatusPill } from "@/components/ui";
 
 type Filter = "all" | "problems" | LogKind;
@@ -234,6 +235,7 @@ function LogPanel({
 
   const targetFor = (log: SystemLog) => {
     if (!log.site_url) return null;
+    if (log.site_url === REFRESH_LOG_TARGET) return { href: "/firewall/cloudflare", label: "Open Cloudflare" };
     const site = sites.find((s) => s.url === log.site_url);
     if (site) return { href: `/sites/${site.id}`, label: "Open site" };
     const server = servers.find((s) => s.label === log.site_url);

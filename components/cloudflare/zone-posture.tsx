@@ -23,7 +23,7 @@ import {
   type ZoneDetail,
   type ZoneSummary,
 } from "@/lib/cloudflare-waf";
-import { RunMissing, RunStamp, useLatestWafRun } from "./run-stamp";
+import { RunMissing, RunStamp, useLatestWafRun, useWafRefreshes } from "./run-stamp";
 
 export const zoneHref = (name: string) => `/firewall/cloudflare/${encodeURIComponent(name)}`;
 
@@ -423,6 +423,7 @@ export function ZonePosture({
 export function SiteZoneSection({ host }: { host: string }) {
   const supabase = useMemo(() => createClient(), []);
   const runState = useLatestWafRun();
+  const refresh = useWafRefreshes();
   const [zone, setZone] = useState<ZoneDetail | null | undefined>(undefined);
   const [error, setError] = useState<string | null>(null);
 
@@ -461,13 +462,13 @@ export function SiteZoneSection({ host }: { host: string }) {
         </Link>
       </div>
 
-      {runState.status === "loading" || zone === undefined ? (
+      {runState.status === "loading" || zone === undefined || refresh === null ? (
         <Skeleton className="h-24 w-full" />
       ) : runState.status !== "ready" ? (
         <RunMissing state={runState} />
       ) : (
         <>
-          <RunStamp run={runState.run} size="inline" />
+          <RunStamp run={runState.run} size="inline" refresh={refresh} />
           {error ? (
             <p className="text-pretty text-[12.5px] leading-relaxed text-danger">
               {"The zone could not be read: "}<span className="font-mono text-[11.5px]">{error}</span>

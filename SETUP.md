@@ -247,6 +247,7 @@ Every file in `supabase/migrations/` builds it (a baseline and the files after i
 | `20261122000000_authenticator_rule.sql` | The database also refuses an account that has no authenticator app, as the app does. It tries the new rule as a signed-in account and stops, changing nothing, if the rule would shut out an account that has one. Safe to run again |
 | `20261123000000_site_caching.sql` | Three columns for the site page's caching panel: the page cache's time to live, the Redis object cache and Object Cache Pro. Adds columns only; the next sync fills them. Safe to run again |
 | `20261124000000_sync_runs.sql` | A record of each sync, so every screen can show one running and how the last one ended, and so only one runs at a time. Read-only to the app's pages. Adds a table only. Safe to run again |
+| `20261130000000_waf_refreshes.sql` | A record of how each daily WAF refresh ended, so the WAF pages can say why the inventory is not newer. Read-only to the app's pages. Adds a table only. Safe to run again |
 
 **By hand, on a Mac:** `scripts/apply-sql.sh` uses the Supabase CLI's own login from the macOS keychain, and its
 header says a person runs it, not an agent. Sign in first with `supabase login`. The project is the one named by
@@ -267,6 +268,8 @@ bash scripts/apply-sql.sh supabase/migrations/20261123000000_site_caching.sql --
 bash scripts/apply-sql.sh supabase/migrations/20261123000000_site_caching.sql
 bash scripts/apply-sql.sh supabase/migrations/20261124000000_sync_runs.sql --dry-run
 bash scripts/apply-sql.sh supabase/migrations/20261124000000_sync_runs.sql
+bash scripts/apply-sql.sh supabase/migrations/20261130000000_waf_refreshes.sql --dry-run
+bash scripts/apply-sql.sh supabase/migrations/20261130000000_waf_refreshes.sql
 ```
 
 A dry run ends with `✓ dry run clean: ... Nothing changed.` and a real run with `✓ applied: <file>`. Anything else
@@ -304,15 +307,15 @@ was changed by hand.
 
 ```
 ok              The database has everything this code needs: 22 tables, 240 columns, 8 functions.
-ok              What the <n> migrations after the baseline add is there: a row in app_settings, the function session_is_strong, the function account_has_authenticator, ... the table sync_runs.
+ok              What the <n> migrations after the baseline add is there: a row in app_settings, the function session_is_strong, the function account_has_authenticator, ... the table sync_runs, the table cloudflare_waf_refreshes.
 could not check Row level security: the keys in .env.local cannot read whether it is on for every table.
 ```
 
-The counts are today's and change when the structure does. `<n>` is how many migration files follow the baseline: 5 today.
+The counts are today's and change when the structure does. `<n>` is how many migration files follow the baseline: 6 today.
 The doctor counts what the baseline snapshot (`supabase/schema.snapshot.json`) lists, and the later migrations are
 checked in the next line. `npm run schema:dump` counts the live database, so it reports more tables, columns and functions:
 the ones the later migrations add, and any function Supabase itself puts in the `public` schema
-(`rls_auto_enable` on a new project). On a new project that is 23 tables, 258 columns and 11 functions in the dump
+(`rls_auto_enable` on a new project). On a new project that is 24 tables, 265 columns and 11 functions in the dump
 against 22, 240 and 8 here. That is not a fault. If you see
 `FAIL  A migration has not been applied to the database`, the line names the file and the command.
 `FAIL  The database is older than this code` names the tables, columns or functions that are missing.
@@ -703,7 +706,8 @@ The doctor does not look at any of these. Each has its own way to check.
 The app never holds a Cloudflare token. A job on your own machine reads Cloudflare once a day and loads the result.
 
 **By hand: the token.** Create a Cloudflare API token that can **read** zones, zone WAF rulesets and DNS. A
-read-only token is enough and is the right one. Put it where the scripts look. The first of these that is set is
+read-only token is enough and is the right one. If it can also read account settings and account audit logs, the app
+can say why a zone went missing; without that it says the reason is not known. Put it where the scripts look. The first of these that is set is
 used (`scripts/lib-fleet-token.sh` has the details):
 
 1. the environment variable `FLEET_CF_TOKEN_ALL_READ`
@@ -745,7 +749,8 @@ Optional settings, all described at the top of `scripts/waf-refresh.sh` and `scr
 - **A page of your own:** `WAF_PAGE_TEMPLATE`, or one line in `~/.config/fleet/waf-page-template`.
 
 **Check:** in the app, Settings shows "Cloudflare WAF inventory" with the time of the last check, and Firewall,
-Cloudflare WAF lists your zones.
+Cloudflare WAF lists your zones. Each daily run also records how it ended: when one is held or fails, or the job stops
+reporting, the same page says so, and why (`docs/cloudflare-waf-standard.md`, 4.4).
 
 ### 11b. Fail2Ban behind Cloudflare
 

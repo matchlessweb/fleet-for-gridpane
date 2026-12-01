@@ -104,6 +104,7 @@ const LATER = [
   { file: "20261122000000_authenticator_rule.sql", fn: "account_has_authenticator" }, // it also changes session_is_strong, which is the file before's to be known by
   { file: "20261123000000_site_caching.sql", columns: ["sites.nginx_caching_ttl", "sites.object_caching", "sites.object_cache_pro"] },
   { file: "20261124000000_sync_runs.sql", table: "sync_runs", tableColumns: ["id", "source", "status", "phase", "started_by", "started_at", "heartbeat_at", "finished_at", "servers_saved", "sites_total", "sites_done", "sites_read", "schedules", "errors", "message"] },
+  { file: "20261130000000_waf_refreshes.sql", table: "cloudflare_waf_refreshes", tableColumns: ["id", "finished_at", "status", "run_dir", "reason", "held", "accept_command"] },
 ];
 // The columns the later migrations add, by table: a healthy database has them on top of the snapshot's.
 const LATER_COLUMNS = LATER.flatMap((m) => m.columns || []).map((c) => c.split("."));
@@ -270,7 +271,7 @@ async function checks() {
     unsynced: () => run({ world: { ...healthy(), servers: [], sites: 0, agents: [] } }),
     noStrong: () => run({ world: (() => { const w = healthy(); delete w.functions.session_is_strong; return w; })() }),
     noSettingsRow: () => run({ world: { ...healthy(), settingsRows: 0 } }),
-    baselineOnly: () => run({ world: (() => { const w = healthy(); delete w.functions.session_is_strong; delete w.functions.account_has_authenticator; w.settingsRows = 0; w.tables.sites = w.tables.sites.filter((c) => !LATER_COLUMNS.some(([t, col]) => t === "sites" && col === c)); delete w.tables.sync_runs; return w; })() }),
+    baselineOnly: () => run({ world: (() => { const w = healthy(); delete w.functions.session_is_strong; delete w.functions.account_has_authenticator; w.settingsRows = 0; w.tables.sites = w.tables.sites.filter((c) => !LATER_COLUMNS.some(([t, col]) => t === "sites" && col === c)); delete w.tables.sync_runs; delete w.tables.cloudflare_waf_refreshes; return w; })() }),
     noAppRule: () => run({ world: (() => { const w = healthy(); delete w.functions.account_has_authenticator; return w; })() }),
     noCaching: () => run({ world: (() => { const w = healthy(); w.tables.sites = w.tables.sites.filter((c) => c !== "object_caching"); return w; })() }),
     rowsUnread: () => run({ world: { ...healthy(), settingsRows: "unread" } }),
@@ -409,7 +410,7 @@ async function checks() {
 
   section("A migration after the baseline that was not applied (it adds no table, so the table list cannot show it):");
   ok("the migrations the test knows are the ones in the repository", readdirSync(join(REPO, "supabase/migrations")).filter((f) => !/_baseline\.sql$/.test(f)).sort().join(","), LATER.map((m) => m.file).join(","));
-  has("healthy: what each one adds is there, named", good.line("database.migrations"), "ok: What the 5 migrations after the baseline add is there: a row in app_settings, the function session_is_strong, the function account_has_authenticator, the column sites.nginx_caching_ttl, the column sites.object_caching, the column sites.object_cache_pro, the table sync_runs.");
+  has("healthy: what each one adds is there, named", good.line("database.migrations"), "ok: What the 6 migrations after the baseline add is there: a row in app_settings, the function session_is_strong, the function account_has_authenticator, the column sites.nginx_caching_ttl, the column sites.object_caching, the column sites.object_cache_pro, the table sync_runs, the table cloudflare_waf_refreshes.");
   ok("the authenticator rule's function missing: problems, exit 1", noAppRule.end, "doctor=problems/1");
   has("only that file is named: the function it merely changes is not held against it", noAppRule.line("database.migrations"), "fail: A migration has not been applied to the database: 20261122000000_authenticator_rule.sql (the function account_has_authenticator is not there).");
   has("and the command to apply it", noAppRule.line("database.migrations"), "Next: bash scripts/apply-sql.sh supabase/migrations/20261122000000_authenticator_rule.sql --dry-run   then the same without --dry-run.");
@@ -422,7 +423,7 @@ async function checks() {
   ok("the settings row missing: problems, exit 1", noSettingsRow.end, "doctor=problems/1");
   has("the file is named, with why", noSettingsRow.line("database.migrations"), "fail: A migration has not been applied to the database: 20261120000100_settings_row.sql (the table app_settings has no row).");
   ok("only the baseline applied: problems, exit 1", baselineOnly.end, "doctor=problems/1");
-  has("both are named, oldest first", baselineOnly.line("database.migrations"), "fail: 5 migrations have not been applied to the database: 20261120000100_settings_row.sql (the table app_settings has no row); 20261121000000_strong_session.sql (the function session_is_strong is not there); 20261122000000_authenticator_rule.sql (the function account_has_authenticator is not there); 20261123000000_site_caching.sql (the column sites.nginx_caching_ttl is not there, the column sites.object_caching is not there, the column sites.object_cache_pro is not there); 20261124000000_sync_runs.sql (the table sync_runs is not there).");
+  has("both are named, oldest first", baselineOnly.line("database.migrations"), "fail: 6 migrations have not been applied to the database: 20261120000100_settings_row.sql (the table app_settings has no row); 20261121000000_strong_session.sql (the function session_is_strong is not there); 20261122000000_authenticator_rule.sql (the function account_has_authenticator is not there); 20261123000000_site_caching.sql (the column sites.nginx_caching_ttl is not there, the column sites.object_caching is not there, the column sites.object_cache_pro is not there); 20261124000000_sync_runs.sql (the table sync_runs is not there); 20261130000000_waf_refreshes.sql (the table cloudflare_waf_refreshes is not there).");
   has("and the command starts with the oldest", baselineOnly.line("database.migrations"), "Next: bash scripts/apply-sql.sh supabase/migrations/20261120000100_settings_row.sql --dry-run   then the same without --dry-run, and the same for each of the others, oldest first.");
   ok("a table that will not be counted: could not look, exit 3, never a pass", `${rowsUnread.end}/${rowsUnread.status("database.migrations")}`, "doctor=blind/3/could_not_check");
   ok("with no tables at all there is no line about later migrations: the one above says to run them", empty.status("database.migrations"), "(none)");

@@ -526,22 +526,3 @@ export function fleetSection(z: Pick<ZoneSummary, "klass" | "findings">): FleetS
   if (z.klass === "variant") return "findings";
   return "standard";
 }
-
-// ── unattended runs ─────────────────────────────────────────────────────────
-// The generator records a zone whose ruleset could not be read as having no
-// rules, so one failed request looks exactly like someone deleting every rule.
-// A person running the ingest sees the summary and can judge; the daily job
-// cannot. So an unattended run holds (writes nothing) when a zone disappears or
-// a zone that had rules now has none, and leaves it for a person to confirm.
-export function unattendedHolds(
-  previous: { name: string; nrules: number }[],
-  next: { name: string; nrules: number }[]
-): string[] {
-  const now = new Map(next.map((z) => [z.name, z.nrules]));
-  const holds: string[] = [];
-  for (const z of [...previous].sort((a, b) => a.name.localeCompare(b.name))) {
-    if (!now.has(z.name)) holds.push(`${z.name} is no longer in the report`);
-    else if (z.nrules > 0 && now.get(z.name) === 0) holds.push(`${z.name} had ${z.nrules} rules and now has none`);
-  }
-  return holds;
-}

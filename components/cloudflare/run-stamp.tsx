@@ -12,12 +12,43 @@ import {
   tie,
   type WafRun,
 } from "@/lib/cloudflare-waf";
+import { refreshNotice, type WafRefresh } from "@/lib/waf-refresh";
+import { RefreshNoticeCallout } from "./refresh-notice";
 
 export type RunState =
   | { status: "loading" }
   | { status: "error"; message: string }
   | { status: "empty" }
   | { status: "ready"; run: WafRun };
+
+/**
+ * The newest records of the daily refresh. A read that fails is an answer too: a
+ * page that cannot look must not read as a page with nothing to say.
+ */
+export type RefreshState = { rows: WafRefresh[]; error: string | null };
+
+export function useWafRefreshes(): RefreshState | null {
+  const supabase = useMemo(() => createClient(), []);
+  const [state, setState] = useState<RefreshState | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const { data, error } = await supabase
+        .from("cloudflare_waf_refreshes")
+        .select("*")
+        .order("finished_at", { ascending: false })
+        .limit(60);
+      if (cancelled) return;
+      setState({ rows: (data as WafRefresh[] | null) ?? [], error: error ? error.message : null });
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [supabase]);
+
+  return state;
+}
 
 /** The latest ingested inventory run. Every WAF view reads the same one. */
 export function useLatestWafRun(): RunState {
@@ -58,10 +89,13 @@ export function useLatestWafRun(): RunState {
 export function RunStamp({
   run,
   size = "board",
+  refresh = null,
   className,
 }: {
   run: WafRun;
   size?: "board" | "inline";
+  /** From useWafRefreshes. When the daily refresh is held or failing, the stamp says why under the date. */
+  refresh?: RefreshState | null;
   className?: string;
 }) {
   // A run only ever arrives from a client-side fetch, so this component never
@@ -72,8 +106,9 @@ export function RunStamp({
   const toneText =
     tone === "danger" ? "text-danger" : tone === "warn" ? "text-warning" : "text-foreground";
   const Icon = tone === "ok" ? CircleCheck : TriangleAlert;
+  const notice = refresh ? refreshNotice(run.ingested_at, refresh.rows, now.getTime()) : null;
 
-  return (
+  const stamp = (
     <div
       data-waf-run-stamp
       data-tone={tone}
@@ -101,7 +136,8 @@ export function RunStamp({
           {s.age}
         </span>
       </div>
-      {s.advice && (
+      {/* "Re-run the inventory" is the wrong advice when the job ran and was held: the notice below has the right one. */}
+      {s.advice && notice?.kind !== "held" && (
         <p className={cn("text-pretty mt-1.5 text-[13px] font-semibold", toneText)}>{tie(s.advice)}</p>
       )}
       <p className="text-pretty mt-1.5 font-mono text-[11px] leading-relaxed text-muted-foreground [overflow-wrap:anywhere]">
@@ -110,6 +146,21 @@ export function RunStamp({
             never be the word left stranded at the end of the line above. */}
         <span className="block">{`Run ${run.run_dir}`}</span>
       </p>
+    </div>
+  );
+
+  if (!notice && !refresh?.error) return stamp;
+  return (
+    <div className="flex flex-col gap-3">
+      {stamp}
+      {notice ? (
+        <RefreshNoticeCallout notice={notice} shown={run.generated_at} compact={size === "inline"} />
+      ) : (
+        <p data-waf-refresh-unread className="text-pretty text-[12px] leading-relaxed text-muted-foreground">
+          {"How the daily refresh last ended could not be read: "}
+          <span className="font-mono text-[11px] [overflow-wrap:anywhere]">{refresh?.error}</span>
+        </p>
+      )}
     </div>
   );
 }

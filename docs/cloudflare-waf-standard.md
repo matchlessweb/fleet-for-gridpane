@@ -221,5 +221,16 @@ A finding is one difference, in plain words:
 The daily job never forces a change through. If Cloudflare cannot be read for
 one zone, the inventory writes no report at all: a zone that cannot be read is
 not a zone with no rules. If a zone disappears from the report, or a zone that
-had rules now has none, the ingest holds the run and writes nothing, and the
+had rules now has none, the ingest holds the run and loads nothing, and the
 date on the WAF pages gets older until a person looks.
+
+The WAF pages say so. A held run is recorded with each zone and the reason
+Cloudflare's audit log gives: deleted, or its rules changed, when, and whether a
+user or Cloudflare did it. The page shows the one line that loads the held run.
+Run it only when every change is expected; after that the daily job compares
+against the new list and goes on by itself. A run that failed is shown with what
+stopped it. A job that has not reported for two days is shown as having stopped.
+
+The bell gets one entry when the refresh starts to load nothing, and another when
+a zone joins the hold or the cause changes. It does not repeat the same hold every
+day: the entry stays open until someone marks it resolved.

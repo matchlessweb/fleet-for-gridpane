@@ -199,7 +199,7 @@ def controls():
         ("the daily job removes run folders it did not make", "D", "waf-refresh.sh",
          r"-name '20\?\?-\?\?-\?\?-waf-daily'", "-name '20??-??-??-waf-*'"),
         ("the daily job stops at the first failed inventory again", "D", "waf-refresh.sh",
-         r'(if ! python3 "\$GENERATOR" --out "\$OUT"; then\n)    why="the inventory script failed"', r'\1    stop "the inventory script failed"'),
+         r'(if \[ "\$inventory" -ne 0 \]; then\n)    why="the inventory script failed"', r'\1    stop "the inventory script failed"'),
         ("the daily job tries more than twice", "D", "waf-refresh.sh",
          r'\[ "\$attempt" -ge 2 \] && stop', '[ "$attempt" -ge 3 ] && stop'),
         ("the daily job tries again without waiting", "D", "waf-refresh.sh",

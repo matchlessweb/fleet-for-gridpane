@@ -51,6 +51,7 @@
     "waf:ingest": "node --experimental-strip-types --no-warnings scripts/ingest-waf-report.ts",
     "waf:refresh": "bash scripts/waf-refresh.sh",
     "waf:test": "node --experimental-strip-types --no-warnings scripts/test-cloudflare-waf.ts",
+    "wafrefresh:test": "node --experimental-strip-types --no-warnings scripts/test-waf-refresh.ts && node --experimental-strip-types --no-warnings scripts/test-waf-refresh.ts --controls",
     "waf7g:test": "node --experimental-strip-types --no-warnings scripts/test-waf-7g.ts",
     "wafinv:test": "python3 scripts/test-waf-inventory.py --quiet && python3 scripts/test-waf-inventory.py --controls",
     "opcache:test": "node --experimental-strip-types --no-warnings scripts/test-opcache-status.ts && bash scripts/test-telemetry-opcache.sh",
