@@ -2,6 +2,7 @@
 
 import { Cpu, Globe, HardDrive, MapPin, MemoryStick, Server as ServerIcon, Settings, ShieldBan, ShieldCheck, Terminal, ScrollText, type LucideIcon } from "lucide-react";
 import Link from "next/link";
+import { useSearchParams } from "next/navigation";
 import { cn, getProviderName } from "@/lib/utils";
 import {
   PENDING_LABEL,
@@ -14,15 +15,27 @@ import {
   type ServerHardware,
 } from "@/lib/server-specs";
 import { formatOsVersion } from "@/lib/os-version";
-import { useState, use, useEffect, type ReactNode } from "react";
+import { Suspense, useState, use, useEffect, type ReactNode } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { LogRetentionGenerator } from "@/components/waf/log-retention-generator";
 import { IpBlockManager } from "@/components/security/ip-block-manager";
 import { IpAllowlistManager } from "@/components/security/ip-allowlist-manager";
 import { FirewallPanel } from "@/components/security/firewall-panel";
-import { ServerFail2BanPanel } from "@/components/security/fail2ban-status";
-import { ServerWafPanel } from "@/components/security/waf-status";
-import { ServerOpcachePanel } from "@/components/performance/opcache-status";
+import { ServerFail2BanPanel, useFail2Ban, useNow } from "@/components/security/fail2ban-status";
+import { ServerWafPanel, useWaf } from "@/components/security/waf-status";
+import { ServerOpcachePanel, useOpcache } from "@/components/performance/opcache-status";
+import { DetailTabs, ReportStrip } from "@/components/layout/detail-tabs";
+import {
+  SERVER_TABS,
+  VIEW_PARAM,
+  readView,
+  serverCacheReport,
+  serverFail2BanReport,
+  serverWafReport,
+  siteHref,
+  type Report,
+  type ServerView,
+} from "@/lib/detail-tabs";
 import { Database } from "@/lib/database.types";
 import {
   Button,
@@ -34,6 +47,7 @@ import {
   Meter,
   Modal,
   PanelHeader,
+  Skeleton,
   StatusPill,
   buttonClasses,
   type Column,
@@ -45,12 +59,25 @@ type TelemetryRow = Database["public"]["Tables"]["server_telemetry"]["Row"];
 // The newest reading on screen, and whether a real agent sent it. A stored reading may hold only some columns.
 type LatestTelemetry = Partial<TelemetryRow> & { isReal?: boolean };
 
-export default function ServerDetailPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
+export default function ServerDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  // The fallback is the page in its loading shape, so nothing moves when the query string arrives.
+  return (
+    <Suspense fallback={<ServerDetailLoading view="overview" />}>
+      <ServerDetail params={params} />
+    </Suspense>
+  );
+}
+
+function ServerDetail({ params }: { params: Promise<{ id: string }> }) {
   const resolvedParams = use(params);
+  const view = readView(SERVER_TABS, useSearchParams().get(VIEW_PARAM));
+  const serverId = parseInt(resolvedParams.id);
+
+  // Read once here: the tabs' dots, Overview's strip and the panels all show the same answer.
+  const fail2ban = useFail2Ban(serverId);
+  const waf = useWaf(serverId);
+  const opcache = useOpcache(serverId);
+  const now = useNow();
 
   const [server, setServer] = useState<Server | null>(null);
   const [serverSites, setServerSites] = useState<Site[]>([]);
@@ -109,8 +136,6 @@ export default function ServerDetailPage({
 
   useEffect(() => {
     async function fetchServerDetails() {
-      const serverId = parseInt(resolvedParams.id);
-
       const { data: serverData, error: serverError } = await supabase
         .from("servers")
         .select("*")
@@ -209,9 +234,9 @@ export default function ServerDetailPage({
     return () => {
       supabase.removeChannel(channel);
     };
-  }, [supabase, resolvedParams.id]);
+  }, [supabase, resolvedParams.id, serverId]);
 
-  if (isLoading) return <ServerDetailLoading />;
+  if (isLoading) return <ServerDetailLoading view={view} />;
 
   if (!server) {
     return (
@@ -238,9 +263,17 @@ export default function ServerDetailPage({
   // not the provider, is the condition that makes typing values useful.
   const allowManualSpecs = !specsMeasured;
 
+  const reports: ServerReports = {
+    fail2ban: serverFail2BanReport(fail2ban, now),
+    waf: serverWafReport(waf, now),
+    cache: serverCacheReport(opcache, now),
+  };
+  const siteIds = Object.fromEntries(serverSites.map((s) => [s.url.toLowerCase(), s.id]));
+
   return (
-    <div className="flex flex-col gap-8">
+    <div className="flex flex-col">
       <DetailHeader
+        className={HEADER_OVER_TABS}
         title={server.label}
         status={
           <>
@@ -268,6 +301,13 @@ export default function ServerDetailPage({
           </>
         }
       />
+
+      <ServerTabs view={view} reports={reports} />
+
+      <div className="pt-7">
+      {/* Overview stays in the page while another tab is open, so coming back reloads and moves nothing. */}
+      <div hidden={view !== "overview"} className="flex flex-col gap-9">
+      <ServerStrip reports={reports} />
 
       {/* Two rule-separated sections */}
       <div className="grid grid-cols-1 gap-10 lg:grid-cols-2 lg:gap-0">
@@ -401,24 +441,6 @@ export default function ServerDetailPage({
         </div>
 
         <div className="flex flex-col gap-10 lg:border-l lg:border-border lg:pl-8">
-          <section>
-            <PanelHeader title="Log retention" meta="7g.log" />
-            <div className="flex flex-col gap-3 py-3">
-              <p className="text-pretty text-[12.5px] leading-relaxed text-muted-foreground">
-                GridPane ships no rotation rule for the 7G WAF log, so it grows
-                until the disk does. Compose the missing rule for this server.
-              </p>
-              <Button
-                size="sm"
-                className="w-full"
-                onClick={() => setLogRetentionOpen(true)}
-              >
-                <ScrollText size={14} strokeWidth={1.75} />
-                7G log retention rule
-              </Button>
-            </div>
-          </section>
-
           {/* Firewall — what is actually in force, then the generators */}
           <section>
             <PanelHeader title="Firewall" meta="ufw · nginx · fail2ban" />
@@ -444,25 +466,35 @@ export default function ServerDetailPage({
           </section>
         </div>
       </div>
+      </div>
 
-      {/* Fail2Ban behind Cloudflare — every site's own jails, as the server's
-          agent reports them. Full width: the site list needs the room. */}
-      <ServerFail2BanPanel
-        serverId={server.id}
-        siteIds={Object.fromEntries(serverSites.map((s) => [s.url.toLowerCase(), s.id]))}
-      />
+      {view === "fail2ban" && <ServerFail2BanPanel data={fail2ban} siteIds={siteIds} />}
 
-      {/* 7G and 8G per site, as the server's agent reports them. */}
-      <ServerWafPanel
-        serverId={server.id}
-        siteIds={Object.fromEntries(serverSites.map((s) => [s.url.toLowerCase(), s.id]))}
-      />
+      {view === "waf" && (
+        <div className="flex flex-col gap-10">
+          <ServerWafPanel data={waf} siteIds={siteIds} />
 
-      {/* PHP's code cache: one per PHP version, shared by the sites on it. */}
-      <ServerOpcachePanel
-        serverId={server.id}
-        siteIds={Object.fromEntries(serverSites.map((s) => [s.url.toLowerCase(), s.id]))}
-      />
+          {/* Below a list of unknown length, so it waits for it. */}
+          {waf.status !== "loading" && (
+          <section>
+            <PanelHeader title="Log retention" meta="7g.log" />
+            <div className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+              <p className="max-w-[68ch] text-pretty text-[12.5px] leading-relaxed text-muted-foreground">
+                GridPane ships no rotation rule for the 7G WAF log, so it grows until the disk does. Compose the missing rule for
+                this{"\u00a0"}server.
+              </p>
+              <Button size="sm" className="w-full shrink-0 sm:w-auto" onClick={() => setLogRetentionOpen(true)}>
+                <ScrollText size={14} strokeWidth={1.75} />
+                7G log retention rule
+              </Button>
+            </div>
+          </section>
+          )}
+        </div>
+      )}
+
+      {view === "cache" && <ServerOpcachePanel data={opcache} siteIds={siteIds} />}
+      </div>
 
       {/* Hardware configuration modal */}
       <Modal
@@ -571,6 +603,29 @@ export default function ServerDetailPage({
 }
 
 
+/** The tab row draws the rule under the header. */
+const HEADER_OVER_TABS = "border-b-0 pb-4";
+
+type ServerReports = Record<Exclude<ServerView, "overview">, Report>;
+const NO_REPORTS: ServerReports = { fail2ban: null, waf: null, cache: null };
+
+function ServerTabs({ view, reports }: { view: ServerView; reports: ServerReports }) {
+  return <DetailTabs id="server-detail" label="Server pages" tabs={SERVER_TABS} view={view} reports={reports} />;
+}
+
+function ServerStrip({ reports }: { reports: ServerReports }) {
+  return (
+    <ReportStrip
+      tabs={SERVER_TABS}
+      cells={[
+        { view: "fail2ban", name: "Fail2Ban", report: reports.fail2ban },
+        { view: "waf", name: "7G and 8G", report: reports.waf },
+        { view: "cache", name: "PHP code cache", report: reports.cache },
+      ]}
+    />
+  );
+}
+
 const siteColumns: Column<Site>[] = [
   {
     id: "domain",
@@ -581,7 +636,7 @@ const siteColumns: Column<Site>[] = [
     sortValue: (site) => site.url,
     cell: (site, where) => (
       <>
-        <Link href={`/sites/${site.id}`} className="block truncate text-[13px] font-bold leading-tight transition-colors duration-150 hover:text-primary">
+        <Link href={siteHref(site.id)} className="block truncate text-[13px] font-bold leading-tight transition-colors duration-150 hover:text-primary">
           {site.url}
         </Link>
         {where === "table" && <div className="mt-0.5 font-mono text-[11px] text-muted-foreground">ID {site.id}</div>}
@@ -648,11 +703,12 @@ function HardwareRow({
 }
 
 /** The page while it loads: the same blocks in the same places, so nothing moves when the server arrives. */
-function ServerDetailLoading() {
+function ServerDetailLoading({ view }: { view: ServerView }) {
   const bar = <div aria-hidden="true" className="mt-2.5 h-[4px] w-full animate-pulse rounded-sm bg-panel-2" />;
   return (
-    <div className="flex flex-col gap-8" aria-busy="true">
+    <div className="flex flex-col" aria-busy="true">
       <DetailHeader
+        className={HEADER_OVER_TABS}
         title={null}
         status={<span aria-hidden="true" className="block h-[19px] w-16 animate-pulse rounded-sm bg-panel-2" />}
         facts={null}
@@ -667,6 +723,13 @@ function ServerDetailLoading() {
           </>
         }
       />
+      <ServerTabs view={view} reports={NO_REPORTS} />
+      <div className="pt-7">
+      {view !== "overview" ? (
+        <Skeleton className="h-24 w-full" />
+      ) : (
+      <div className="flex flex-col gap-9">
+      <ServerStrip reports={NO_REPORTS} />
       <div className="grid grid-cols-1 gap-10 lg:grid-cols-2 lg:gap-0">
         <div className="flex flex-col gap-10 lg:pr-8">
           <section>
@@ -694,19 +757,6 @@ function ServerDetailLoading() {
         </div>
         <div className="flex flex-col gap-10 lg:border-l lg:border-border lg:pl-8">
           <section>
-            <PanelHeader title="Log retention" meta="7g.log" />
-            <div className="flex flex-col gap-3 py-3">
-              <p className="text-pretty text-[12.5px] leading-relaxed text-muted-foreground">
-                GridPane ships no rotation rule for the 7G WAF log, so it grows until the disk does. Compose the missing rule for this
-                server.
-              </p>
-              <Button size="sm" className="w-full" disabled>
-                <ScrollText size={14} strokeWidth={1.75} />
-                7G log retention rule
-              </Button>
-            </div>
-          </section>
-          <section>
             <PanelHeader title="Firewall" meta="ufw · nginx · fail2ban" />
             <div className="flex flex-col gap-3 py-4">
               <span className="block h-[10px] w-3/4 animate-pulse rounded-sm bg-panel-2" />
@@ -715,6 +765,9 @@ function ServerDetailLoading() {
             </div>
           </section>
         </div>
+      </div>
+      </div>
+      )}
       </div>
     </div>
   );

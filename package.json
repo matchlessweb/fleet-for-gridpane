@@ -35,6 +35,8 @@
     "accessgate:test": "node --experimental-strip-types --no-warnings scripts/test-access-gate.ts && node --experimental-strip-types --no-warnings scripts/test-access-gate.ts --controls",
     "siteid:test": "node --experimental-strip-types --no-warnings scripts/test-site-row-id.ts && node --experimental-strip-types --no-warnings scripts/test-site-row-id.ts --controls",
     "caching:test": "node --experimental-strip-types --no-warnings scripts/test-site-caching.ts && node --experimental-strip-types --no-warnings scripts/test-site-caching.ts --controls",
+    "detailtabs:test": "node --experimental-strip-types --no-warnings scripts/test-detail-tabs.ts && node --experimental-strip-types --no-warnings scripts/test-detail-tabs.ts --controls",
+    "overlay:test": "node --experimental-strip-types --no-warnings scripts/test-overlay-bus.ts && node --experimental-strip-types --no-warnings scripts/test-overlay-bus.ts --controls",
     "accesskeys:test": "node --experimental-strip-types --no-warnings scripts/test-access-keys.ts && node --experimental-strip-types --no-warnings scripts/test-access-keys.ts --controls",
     "accesscheck:test": "bash scripts/test-set-access-check.sh && bash scripts/test-set-access-check.sh --controls",
     "access:schema:test": "node --experimental-strip-types --no-warnings scripts/test-strong-session.mjs && node --experimental-strip-types --no-warnings scripts/test-strong-session.mjs --controls",

@@ -14,6 +14,7 @@ import {
   eightGMeta,
   matchesFilter,
   needsAttention,
+  posture,
   reportStale,
   ruleName,
   rulesetLabel,
@@ -30,24 +31,23 @@ import {
   type SiteWafRow,
   type WafFilter,
 } from "@/lib/waf-status";
+import { siteHref, wafRow, type WafLoaded } from "@/lib/detail-tabs";
 
 /* ------------------------------------------------------------------ */
 /* Data                                                               */
 /* ------------------------------------------------------------------ */
 
-type Loaded =
-  | { status: "loading" }
-  | { status: "error"; message: string }
-  | { status: "ready"; servers: ServerWafRow[]; sites: SiteWafRow[] };
-
 /**
  * The WAF report for one server, or for every server when serverId is "all".
  * Refetches when a server's row changes: the report function writes that row
  * last, so the site rows are already in when the change arrives.
+ *
+ * Call it once per page and pass the answer down: supabase-js hands a second
+ * caller the same channel, and adding a listener to a joined channel throws.
  */
-function useWaf(serverId: number | "all" | undefined): Loaded {
+export function useWaf(serverId: number | "all" | undefined): WafLoaded {
   const supabase = useMemo(() => createClient(), []);
-  const [state, setState] = useState<Loaded>({ status: "loading" });
+  const [state, setState] = useState<WafLoaded>({ status: "loading" });
 
   useEffect(() => {
     if (!serverId) return;
@@ -112,8 +112,7 @@ const count = (n: number) => n.toLocaleString("en-US");
 /* Site page                                                          */
 /* ------------------------------------------------------------------ */
 
-export function SiteWafSection({ serverId, host }: { serverId: number | undefined; host: string }) {
-  const data = useWaf(serverId);
+export function SiteWafSection({ data, serverId, host }: { data: WafLoaded; serverId: number | undefined; host: string }) {
   const now = useNow();
   const name = host.trim().toLowerCase();
 
@@ -123,7 +122,7 @@ export function SiteWafSection({ serverId, host }: { serverId: number | undefine
     if (data.status === "error") return <ReadError message={data.message} />;
     const server = data.servers[0] ?? null;
     if (!server) return <NotReported />;
-    const row = data.sites.find((s) => s.site.toLowerCase() === name) ?? null;
+    const row = wafRow(data.sites, host);
     if (!row) {
       return (
         <Callout tone="warning" live title="Not in the server's report">
@@ -135,7 +134,7 @@ export function SiteWafSection({ serverId, host }: { serverId: number | undefine
   })();
 
   return (
-    <section data-waf-status-site className="flex flex-col gap-5 border-t border-line-strong pt-8">
+    <section data-waf-status-site className="flex flex-col gap-5">
       <div className="flex flex-wrap items-baseline gap-x-3.5 gap-y-2">
         <h2 className="text-balance text-[20px] font-extrabold tracking-[-0.02em]">{TITLE}</h2>
         <Link
@@ -171,6 +170,11 @@ function SiteDetail({ row, stale, reportedAt, now }: { row: SiteWafRow; stale: b
       {!stale && seven.tone !== "ok" && (
         <Callout tone={seven.tone === "danger" ? "danger" : "warning"} live title={`7G: ${seven.label}`}>
           {tie(seven.detail)}
+        </Callout>
+      )}
+      {!stale && posture(row).key === "both" && (
+        <Callout tone="warning" live title="7G and 8G both blocking">
+          {tie("Both firewalls refuse requests to this site. One is meant to, so switch the other off or to observing.")}
         </Callout>
       )}
       {!stale && (eight.tone === "warn" || eight.tone === "danger") && (
@@ -296,14 +300,13 @@ function RuleList({ rules, withSamples = false }: { rules: G8Rule[]; withSamples
 /* ------------------------------------------------------------------ */
 
 export function ServerWafPanel({
-  serverId,
+  data,
   siteIds,
 }: {
-  serverId: number;
+  data: WafLoaded;
   /** hostname → sites.id, for the folders that are GridPane sites. */
   siteIds: Record<string, number>;
 }) {
-  const data = useWaf(serverId);
   const now = useNow();
 
   const body = (() => {
@@ -319,14 +322,14 @@ export function ServerWafPanel({
         {data.sites.length === 0 ? (
           <Note>The server&apos;s report lists no sites.</Note>
         ) : (
-          <SiteList rows={sortForList(data.sites)} stale={() => stale} href={(r) => siteHref(siteIds, r.site)} />
+          <SiteList rows={sortForList(data.sites)} stale={() => stale} href={(r) => linkFor(siteIds, r.site)} />
         )}
       </>
     );
   })();
 
   return (
-    <section data-waf-status-server className="flex flex-col gap-5 border-t border-line-strong pt-8">
+    <section data-waf-status-server className="flex flex-col gap-5">
       <div className="flex flex-wrap items-baseline gap-x-3.5 gap-y-2">
         <h2 className="text-balance text-[20px] font-extrabold tracking-[-0.02em]">{TITLE}</h2>
         <Link
@@ -341,9 +344,9 @@ export function ServerWafPanel({
   );
 }
 
-function siteHref(siteIds: Record<string, number>, site: string): string | null {
+function linkFor(siteIds: Record<string, number>, site: string): string | null {
   const id = siteIds[site.toLowerCase()];
-  return id ? `/sites/${id}` : null;
+  return id ? siteHref(id, "waf") : null;
 }
 
 /* ------------------------------------------------------------------ */
@@ -401,7 +404,7 @@ export function FleetWaf({
         <SiteList
           rows={rows}
           stale={isStale}
-          href={(r) => siteHref(siteIdsByServer[r.server_id] ?? {}, r.site)}
+          href={(r) => linkFor(siteIdsByServer[r.server_id] ?? {}, r.site)}
           serverLabel={(r) => serverLabels[r.server_id] ?? `Server ${r.server_id}`}
         />
       )}

@@ -145,12 +145,33 @@ label, never color alone.
   report, ending in how old the report is (`SummaryFigure`, `SummaryAge`). `stale` gives
   it the warning tint. It heads Fail2Ban, the server firewall and the code cache.
 - **Tabs** (`Tabs`, `Tab`, `TabLabel`): the one underlined tab row, used by the masthead
-  rail, Firewall and Settings. Navigation links in a `<nav>` with `aria-current`, not
+  rail, Firewall, Settings and the detail pages. Navigation links in a `<nav>` with `aria-current`, not
   ARIA tabs; Left/Right/Home/End move focus. One `2.5px` emerald underline per row slides
   to the active tab. Every label is wrapped in `TabLabel` (the `tab-label` utility), which
   reserves the label's bold width so going bold moves nothing beside it. A count that
   loads later gets `count={null}` first, which holds its place. Never build a tab row by
   hand: a row with its own per-link underline cannot slide and its labels will shift.
+  `flag` puts a dot beside a tab's label for something behind it that needs a look; it sits
+  in the gap between tabs, so it moves nothing when it arrives, and its words are read aloud.
+- **DetailTabs** (`components/layout/detail-tabs.tsx`): the tab row on a page about one thing
+  (a server, a site), under a `DetailHeader` with no rule of its own. The tab is `?view=` in
+  the address, Overview being the plain one; the lists, the addresses and every dot's rule are
+  in `lib/detail-tabs.ts` (`npm run detailtabs:test`). A plain click changes only the address,
+  so the header, the live data and anything typed stay as they are.
+  - **A report has one place**: its tab. Overview links to it and never repeats it.
+  - **The page reads each report once** and hands it to the panel, the dot and the strip. A
+    second hook for the same report would also break: one realtime channel per name.
+  - **A panel with fields stays in the page** (`hidden`) while another tab is open, so typing
+    survives. A report panel is drawn only while its tab is open.
+  - **A dot means act.** Red for broken, amber for a warning or a report that is missing, old or
+    unreadable. **Never quieter than its panel**: a panel that gains a warning gains a rule in
+    `lib/detail-tabs.ts`. The exceptions are states that are usually deliberate (a Variant zone,
+    a local-only site), which would keep the dot always lit.
+  - A link to a report names its tab: `serverHref(id, "cache")`, `siteHref(id, "waf")`.
+- **StatusStrip** (`StatusStrip`, `StatusCell`; `ReportStrip` on a detail page): one cell per
+  report at the top of Overview, each the way into its tab, saying what the tab's dot says. Rows
+  on phones, side by side once a cell has room (three from `lg`, four from `xl`), the same
+  height while loading: one line per part, so a note stays under about 38 characters.
 - **Command palette** (`components/command/`): the search box is a button; the palette
   is a native `<dialog>` opened by ⌘K / Ctrl K, by "/" outside a field, or by that button.
   Centered panel with a preview pane from `md`; a full-screen sheet with Cancel below.
@@ -171,9 +192,11 @@ label, never color alone.
 - **Overlays — one family, one hook.** Backdrop `bg-foreground/25 backdrop-blur-[2px]`;
   panel `bg-panel border border-line-strong rounded-lg shadow-2xl`. Every one of them
   runs on `useOverlay(open, onClose, hostRef, { stack })`, which claims the overlay-bus
-  (one open at a time, unless `stack`), closes on Escape, makes the page behind `inert`,
+  (one open at a time, unless `stack`), closes on Escape and on the browser's Back (a busy confirm waits), makes the page behind `inert`,
   locks scroll with a counted lock, traps Tab, puts focus on the first showing
   `[data-autofocus]` element (or the panel) and returns it to the trigger on close.
+  Back is the overlay-bus's job, so whatever claims it (dropdowns, the Firewall menu, the search palette)
+  closes on Back as well (`npm run overlay:test`).
   - **Sheet** (`sheet.tsx`): the one modal surface. `side="right"` is a side panel and
     `side="center"` a centered box from `sm`; below `sm` every sheet rises from the
     bottom, leaves the page visible above it, and drags down by its grip or header to

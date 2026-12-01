@@ -30,25 +30,24 @@ import {
   type SiteStatus,
   type ZoneRef,
 } from "@/lib/fail2ban";
+import { fail2BanRow, serverHref, siteHref, type F2bLoaded } from "@/lib/detail-tabs";
 
 /* ------------------------------------------------------------------ */
 /* Data                                                               */
 /* ------------------------------------------------------------------ */
-
-type Loaded =
-  | { status: "loading" }
-  | { status: "error"; message: string }
-  | { status: "ready"; server: ServerF2bRow | null; sites: SiteF2bRow[]; zones: ZoneRef[] };
 
 /**
  * One server's Fail2Ban report: the server row, its sites, and the Cloudflare
  * zones to join against. Refetches when the server's row changes, which is the
  * same realtime pattern the live telemetry uses; the report function writes
  * that row last, so the site rows are already in when the change arrives.
+ *
+ * Call it once per page and pass the answer down: supabase-js hands a second
+ * caller the same channel, and adding a listener to a joined channel throws.
  */
-function useFail2Ban(serverId: number | undefined): Loaded {
+export function useFail2Ban(serverId: number | undefined): F2bLoaded {
   const supabase = useMemo(() => createClient(), []);
-  const [state, setState] = useState<Loaded>({ status: "loading" });
+  const [state, setState] = useState<F2bLoaded>({ status: "loading" });
 
   useEffect(() => {
     if (!serverId) return;
@@ -101,7 +100,7 @@ function useFail2Ban(serverId: number | undefined): Loaded {
  * recent, and a server that goes silent sends no event to react to: without
  * this, a page left open would stay green forever.
  */
-function useNow(everyMs = 30_000): Date {
+export function useNow(everyMs = 30_000): Date {
   const [now, setNow] = useState(() => new Date());
   useEffect(() => {
     const id = window.setInterval(() => setNow(new Date()), everyMs);
@@ -147,19 +146,18 @@ function useLogLines(serverId: number, site: string, reportedAt: string) {
  * of theirs is never counted as a site's.
  */
 export function ServerFail2BanPanel({
-  serverId,
+  data,
   siteIds,
 }: {
-  serverId: number;
+  data: F2bLoaded;
   /** hostname → sites.id, for the folders that are GridPane sites. */
   siteIds: Record<string, number>;
 }) {
-  const data = useFail2Ban(serverId);
   const now = useNow();
   const [open, setOpen] = useState<string | null>(null);
 
   return (
-    <section data-f2b-server-panel className="flex flex-col gap-5 border-t border-line-strong pt-8">
+    <section data-f2b-server-panel className="flex flex-col gap-5">
       <div className="flex flex-wrap items-baseline gap-x-3.5 gap-y-2">
         <h2 className="text-balance text-[20px] font-extrabold tracking-[-0.02em]">Fail2Ban behind Cloudflare</h2>
         <span className="eyebrow text-muted-foreground">each site&apos;s own jails</span>
@@ -186,7 +184,7 @@ function ServerBody({
   setOpen,
   siteIds,
 }: {
-  data: Extract<Loaded, { status: "ready" }>;
+  data: Extract<F2bLoaded, { status: "ready" }>;
   now: Date;
   open: string | null;
   setOpen: (site: string | null) => void;
@@ -369,10 +367,8 @@ function ServerJailRow({ jail, now, stale }: { jail: F2bServerJail; now: Date; s
  * SiteFail2BanSection — one site's status on that site's own page: every
  * check, the three jails, who is blocked right now, and the newest log lines.
  */
-export function SiteFail2BanSection({ serverId, host }: { serverId: number | undefined; host: string }) {
-  const data = useFail2Ban(serverId);
+export function SiteFail2BanSection({ data, serverId, host }: { data: F2bLoaded; serverId: number | undefined; host: string }) {
   const now = useNow();
-  const name = host.trim().toLowerCase().replace(/^www\./, "");
 
   const body = (() => {
     if (!serverId) return <Note>This site is not attached to a server, so there is no report to read.</Note>;
@@ -385,7 +381,7 @@ export function SiteFail2BanSection({ serverId, host }: { serverId: number | und
         </Callout>
       );
     }
-    const row = data.sites.find((s) => s.site.toLowerCase() === name) ?? null;
+    const row = fail2BanRow(data.sites, host);
     const status = siteStatus(row, data.server, data.zones, now);
     return (
       <>
@@ -396,12 +392,12 @@ export function SiteFail2BanSection({ serverId, host }: { serverId: number | und
   })();
 
   return (
-    <section data-f2b-site-section className="flex flex-col gap-5 border-t border-line-strong pt-8">
+    <section data-f2b-site-section className="flex flex-col gap-5">
       <div className="flex flex-wrap items-baseline gap-x-3.5 gap-y-2">
         <h2 className="text-balance text-[20px] font-extrabold tracking-[-0.02em]">Fail2Ban behind Cloudflare</h2>
         {serverId && (
           <Link
-            href={`/servers/${serverId}`}
+            href={serverHref(serverId, "fail2ban")}
             className="eyebrow ml-auto text-foreground underline decoration-primary decoration-[1.5px] underline-offset-[3px] hover:decoration-2"
           >
             Server view
@@ -552,7 +548,7 @@ function SiteDetail({
 
       {siteId !== undefined && (
         <Link
-          href={`/sites/${siteId}`}
+          href={siteHref(siteId, "fail2ban")}
           className="eyebrow self-start py-2 text-foreground underline decoration-primary decoration-[1.5px] underline-offset-[3px] hover:decoration-2"
         >
           Open this site

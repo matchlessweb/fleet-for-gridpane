@@ -1,7 +1,7 @@
 "use client";
 
-import { use, useEffect, useState, useMemo } from "react";
-import { notFound } from "next/navigation";
+import { Suspense, use, useEffect, useState, useMemo } from "react";
+import { notFound, useSearchParams } from "next/navigation";
 import { Settings, PlaySquare, Loader2, ShieldBan, ShieldCheck, ShieldPlus, Check } from "lucide-react";
 import Link from "next/link";
 import { cn, getProviderName } from "@/lib/utils";
@@ -13,12 +13,25 @@ import { StagingLedger } from "@/components/sites/staging-ledger";
 import { IpBlockManager } from "@/components/security/ip-block-manager";
 import { IpAllowlistManager } from "@/components/security/ip-allowlist-manager";
 import { FirewallPanel } from "@/components/security/firewall-panel";
-import { SiteFail2BanSection } from "@/components/security/fail2ban-status";
-import { SiteWafSection } from "@/components/security/waf-status";
-import { SiteOpcacheRow } from "@/components/performance/opcache-status";
+import { SiteFail2BanSection, useFail2Ban, useNow } from "@/components/security/fail2ban-status";
+import { SiteWafSection, useWaf } from "@/components/security/waf-status";
+import { SiteOpcacheRow, useOpcache } from "@/components/performance/opcache-status";
 import { SiteCachingSection } from "@/components/sites/site-caching";
 import { cachingColumns, cachingFromRow } from "@/lib/site-caching";
-import { SiteZoneSection } from "@/components/cloudflare/zone-posture";
+import { SiteZoneSection, useSiteZone, zoneLoaded } from "@/components/cloudflare/zone-posture";
+import { DetailTabs, ReportStrip } from "@/components/layout/detail-tabs";
+import {
+  SITE_TABS,
+  VIEW_PARAM,
+  readView,
+  serverHref,
+  siteCacheReport,
+  siteFail2BanReport,
+  siteWafReport,
+  siteZoneReport,
+  type Report,
+  type SiteView,
+} from "@/lib/detail-tabs";
 import { ProxyStatus, useHostProxy } from "@/components/cloudflare/proxy-status";
 import { tie } from "@/lib/cloudflare-waf";
 import { Database } from "@/lib/database.types";
@@ -34,6 +47,7 @@ import {
   Modal,
   PanelHeader,
   Select,
+  Skeleton,
   StatusPill,
   buttonClasses,
 } from "@/components/ui";
@@ -134,12 +148,42 @@ function PhpMetricInput({ label, metricKey, value, onUpdate, type = "number", un
   );
 }
 
-export default function SiteDetailPage({
-  params,
-}: {
-  params: Promise<{ id: string }>;
-}) {
+/** The tab row draws the rule under the header. */
+const HEADER_OVER_TABS = "border-b-0 pb-4";
+
+type SiteReports = Record<Exclude<SiteView, "overview">, Report>;
+const NO_REPORTS: SiteReports = { php: null, cloudflare: null, fail2ban: null, waf: null };
+
+function SiteTabs({ view, reports }: { view: SiteView; reports: SiteReports }) {
+  return <DetailTabs id="site-detail" label="Site pages" tabs={SITE_TABS} view={view} reports={reports} />;
+}
+
+function SiteStrip({ reports }: { reports: SiteReports }) {
+  return (
+    <ReportStrip
+      tabs={SITE_TABS}
+      cells={[
+        { view: "cloudflare", name: "Cloudflare WAF", report: reports.cloudflare },
+        { view: "fail2ban", name: "Fail2Ban", report: reports.fail2ban },
+        { view: "waf", name: "7G and 8G", report: reports.waf },
+        { view: "php", name: "PHP code cache", report: reports.php },
+      ]}
+    />
+  );
+}
+
+export default function SiteDetailPage({ params }: { params: Promise<{ id: string }> }) {
+  // The fallback is the page in its loading shape, so nothing moves when the query string arrives.
+  return (
+    <Suspense fallback={<SiteDetailLoading staging={false} view="overview" />}>
+      <SiteDetail params={params} />
+    </Suspense>
+  );
+}
+
+function SiteDetail({ params }: { params: Promise<{ id: string }> }) {
   const resolvedParams = use(params);
+  const view = readView(SITE_TABS, useSearchParams().get(VIEW_PARAM));
   // A negative id is the staging copy of that live site; see lib/site-row-id.ts.
   const siteParam = readSiteParam(resolvedParams.id);
   const isStaging = siteParam?.staging ?? false;
@@ -212,7 +256,14 @@ export default function SiteDetailPage({
   const proxy = useHostProxy(siteData?.url);
   const isProxied = proxy?.state === "proxied";
 
-  if (isLoading) return <SiteDetailLoading staging={isStaging} />;
+  // Read once here: the tabs' dots, Overview's strip and the panels all show the same answer.
+  const fail2ban = useFail2Ban(server?.id);
+  const waf = useWaf(server?.id);
+  const opcache = useOpcache(server?.id);
+  const zone = useSiteZone(siteData?.url);
+  const now = useNow();
+
+  if (isLoading) return <SiteDetailLoading staging={isStaging} view={view} />;
 
   if (!siteData) {
     notFound();
@@ -293,16 +344,23 @@ export default function SiteDetailPage({
         : { tone: "ok" as const, label: "Active" })
     : { tone: "warn" as const, label: "WSOD" };
 
+  const reports: SiteReports = {
+    php: siteCacheReport(opcache, server?.id, siteData.url, now),
+    cloudflare: siteZoneReport(zoneLoaded(zone), siteData.url, now),
+    fail2ban: siteFail2BanReport(fail2ban, server?.id, siteData.url, now),
+    waf: siteWafReport(waf, server?.id, siteData.url, now),
+  };
 
   return (
-    <div className="flex flex-col gap-10">
+    <div className="flex flex-col">
       <DetailHeader
+        className={HEADER_OVER_TABS}
         title={siteData.url}
         status={<StatusPill tone={statusPill.tone}>{statusPill.label}</StatusPill>}
         facts={[
           nickname && <span className="font-sans text-[12.5px]">{nickname}</span>,
           server && (
-            <Link href={`/servers/${server.id}`} className="underline decoration-line-strong underline-offset-2 transition-colors duration-150 hover:text-foreground">
+            <Link href={serverHref(server.id)} className="underline decoration-line-strong underline-offset-2 transition-colors duration-150 hover:text-foreground">
               {server.label}
             </Link>
           ),
@@ -325,6 +383,9 @@ export default function SiteDetailPage({
         }
       />
 
+      <SiteTabs view={view} reports={reports} />
+
+      <div className="flex flex-col gap-8 pt-7">
       {isStaging && (
         <Callout tone="note" title="Staging is read-only here">
           GridPane&rsquo;s API exposes no staging environment to read or write, so settings on this page belong to the live site and
@@ -332,13 +393,19 @@ export default function SiteDetailPage({
         </Callout>
       )}
 
+      {/* Overview and PHP stay in the page while another tab is open: their fields hold what has been typed and not yet saved. */}
+      <div hidden={view !== "overview"} className="flex flex-col gap-8">
       {!isStaging && siteData.staging_site_built_at && (
         <div className="rounded-md border border-line-strong px-4 py-4">
           <StagingLedger siteId={siteData.id} siteUrl={siteData.url} />
         </div>
       )}
 
-      <div className="grid grid-cols-1 gap-y-10 md:grid-cols-2 md:gap-x-8">
+      <SiteStrip reports={reports} />
+
+      {/* On a phone: Environment, Backup cadence, Caching, Firewall. From md, Firewall goes under
+          Environment, and the second column runs beside both. */}
+      <div className="grid grid-cols-1 gap-y-10 md:grid-cols-2 md:grid-rows-[auto_1fr] md:gap-x-8">
         {/* Environment */}
         <section>
           <PanelHeader title="Environment" />
@@ -353,47 +420,6 @@ export default function SiteDetailPage({
           </div>
 
           <SsoSiteRow serverId={siteData.server_id} host={siteData.url} />
-
-          <div className="flex items-center justify-between gap-4 border-b border-border py-3">
-            <span className="eyebrow text-faint">PHP version</span>
-            <Select
-              value={siteData.php_version ?? ""}
-              onChange={async (e) => {
-                if (blockedOnStaging()) return;
-                const val = e.target.value;
-                const previous = siteData.php_version;
-                setSiteData({ ...siteData, php_version: val });
-                try {
-                  const res = await fetch(`/api/sites/${siteData.id}`, {
-                    method: "PATCH",
-                    headers: { "Content-Type": "application/json" },
-                    body: JSON.stringify({ php_version: val })
-                  });
-                  if (!res.ok) {
-                    setSiteData({ ...siteData, php_version: previous });
-                    const errData = await res.json().catch(() => ({}));
-                    toast.error(errData.error || "Failed to update PHP version.");
-                    window.dispatchEvent(new Event("system_logs_updated"));
-                    return;
-                  }
-                  toast.success("PHP runtime updated successfully.");
-                  window.dispatchEvent(new Event("system_logs_updated"));
-                } catch {
-                  setSiteData({ ...siteData, php_version: previous });
-                  toast.error("Network error while updating PHP runtime.");
-                }
-              }}
-              aria-label="PHP version"
-              className="py-[5px] font-mono text-[12px]"
-            >
-              {phpVersionOptions(siteData.php_version).map((v) => (
-                <option key={v} value={v}>{v}</option>
-              ))}
-            </Select>
-          </div>
-
-          {/* The cache of compiled PHP this site shares with the others on its PHP version. */}
-          <SiteOpcacheRow serverId={server?.id} host={siteData.url} />
 
           <div className="flex items-center justify-between gap-4 border-b border-border py-3">
             <span className="eyebrow text-faint">IP address</span>
@@ -413,8 +439,9 @@ export default function SiteDetailPage({
           </div>
         </section>
 
-        {/* Backup cadence */}
-        <section className="md:border-l md:border-border md:pl-8">
+        {/* Backup cadence, and Caching under it */}
+        <div className="flex min-w-0 flex-col gap-10 md:row-span-2 md:border-l md:border-border md:pl-8">
+        <section>
           <PanelHeader title="Backup cadence">
             <Link
               href={server?.id ? `/backups?node=${server.id}` : "/backups"}
@@ -457,48 +484,7 @@ export default function SiteDetailPage({
             <EmptyState title="No backup schedules mapped to this site." />
           )}
         </section>
-      </div>
 
-      {/* Settings groups */}
-      <div className="grid grid-cols-1 gap-x-8 gap-y-10 border-t border-line-strong pt-8 md:grid-cols-2 xl:grid-cols-4">
-
-        {/* PHP INI */}
-        <section>
-          <PanelHeader title="PHP INI" meta="php.ini" />
-          <PhpMetricInput label="max_execution_time" metricKey="max_execution_time" value={siteData.max_execution_time} onUpdate={updatePhpSetting} unit="s" />
-          <PhpMetricInput label="max_input_time" metricKey="max_input_time" value={siteData.max_input_time} onUpdate={updatePhpSetting} unit="s" />
-          <PhpMetricInput label="max_input_vars" metricKey="max_input_vars" value={siteData.max_input_vars} onUpdate={updatePhpSetting} />
-          <PhpMetricInput label="memory_limit" metricKey="memory_limit" value={siteData.memory_limit} onUpdate={updatePhpSetting} unit="M" />
-          <PhpMetricInput label="post_max_size" metricKey="post_max_size" value={siteData.post_max_size} onUpdate={updatePhpSetting} unit="M" />
-          <PhpMetricInput label="upload_max_filesize" metricKey="upload_max_filesize" value={siteData.upload_max_filesize} onUpdate={updatePhpSetting} unit="M" />
-          <PhpMetricInput label="max_file_uploads" metricKey="max_file_uploads" value={siteData.max_file_uploads} onUpdate={updatePhpSetting} />
-        </section>
-
-        {/* PHP-FPM */}
-        <section>
-          <PanelHeader title="PHP-FPM" meta="pool" />
-          <div className="flex items-center justify-between gap-3 border-b border-border py-2">
-            <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-muted-foreground" title="Process manager (pm)">pm</span>
-            <Select
-              value={siteData.pm || "dynamic"}
-              onChange={(e) => updatePhpSetting("pm", e.target.value)}
-              aria-label="Process manager (pm)"
-              wrapperClassName="shrink-0"
-              className="w-32 py-[5px] font-mono text-[12px]"
-            >
-              <option value="dynamic">dynamic</option>
-              <option value="static">static</option>
-              <option value="ondemand">ondemand</option>
-            </Select>
-          </div>
-          <PhpMetricInput label="pm_max_children" metricKey="pm_max_children" value={siteData.pm_max_children} onUpdate={updatePhpSetting} />
-          <PhpMetricInput label="pm_start_servers" metricKey="pm_start_servers" value={siteData.pm_start_servers} onUpdate={updatePhpSetting} />
-          <PhpMetricInput label="pm_max_requests" metricKey="pm_max_requests" value={siteData.pm_max_requests} onUpdate={updatePhpSetting} />
-          <PhpMetricInput label="pm_process_idle_t" metricKey="pm_process_idle_timeout" value={siteData.pm_process_idle_timeout} onUpdate={updatePhpSetting} unit="s" />
-        </section>
-
-        {/* Caching, and below it the slowlog */}
-        <div className="flex flex-col gap-10">
         <SiteCachingSection
           siteId={siteData.id}
           siteUrl={siteData.url}
@@ -506,58 +492,9 @@ export default function SiteDetailPage({
           state={cachingFromRow(siteData)}
           onState={(next) => setSiteData((prev) => (prev ? { ...prev, ...cachingColumns(next) } : prev))}
         />
-
-        {/* Slowlog: shown, not editable. GridPane's API answers 422 to every
-            slow log payload, so a control here could only change this app's own
-            copy. See docs/parked-features.md to bring the controls back. */}
-        <section data-slowlog-panel>
-          <PanelHeader title="Slowlog" meta="read-only" />
-          <div className="flex items-center justify-between gap-3 border-b border-border py-3">
-            <div className="min-w-0">
-              <div className="text-[13px] font-semibold">Slow logging</div>
-              <div className="text-pretty text-[12px] text-muted-foreground">Slow request traces</div>
-            </div>
-            <StatusPill tone={siteData.is_php_slowlog ? "ok" : "neutral"}>
-              {siteData.is_php_slowlog == null ? "Not reported" : siteData.is_php_slowlog ? "On" : "Off"}
-            </StatusPill>
-          </div>
-          <SlowlogValue label="slowlog_timeout" value={siteData.php_slowlog_timeout} unit="s" />
-          <SlowlogValue label="slowlog_trace_depth" value={siteData.php_slowlog_trace_depth} />
-
-          <p className="text-pretty mt-3 text-[11.5px] leading-relaxed text-muted-foreground">
-            Read from GridPane at the last sync. GridPane&rsquo;s API does not accept changes to
-            these, so set them in GridPane itself.
-          </p>
-          {siteData.is_php_slowlog && (
-            <p className="mt-2 break-words text-[11.5px] leading-relaxed text-muted-foreground">
-              Traces are written on the server to{" "}
-              <span className="font-mono">/var/www/{siteData.url}/logs/php-slow.log</span>
-            </p>
-          )}
-        </section>
         </div>
 
-        {/* 7G WAF + per-site IP blocking */}
-        <div className="flex flex-col gap-10">
-          <section>
-            <PanelHeader title="7G firewall" meta="nginx · waf" />
-            <div className="flex flex-col gap-3 py-3">
-              <p className="text-pretty text-[12.5px] leading-relaxed text-muted-foreground">
-                When 7G blocks a service you trust, generate the update-safe
-                exception instead of switching a ruleset{"\u00a0"}off.
-              </p>
-              <Button
-                size="sm"
-                variant="solid"
-                onClick={() => setIsWafGeneratorOpen(true)}
-                className="w-full"
-              >
-                <ShieldPlus size={14} strokeWidth={1.75} />
-                Whitelist rule generator
-              </Button>
-            </div>
-          </section>
-
+        {/* Firewall: what is in force for this one site, then the generators */}
           <section>
             <PanelHeader
               title="Firewall"
@@ -594,21 +531,153 @@ export default function SiteDetailPage({
               </Button>
             </div>
           </section>
-        </div>
+      </div>
       </div>
 
-      {/* Cloudflare WAF — the zone this hostname sits in, from the WAF inventory.
-          siteData.url is already the staging host on a staging row, so a
-          DNS-only staging record is reported against the right name. */}
-      <SiteZoneSection host={siteData.url} />
+      <div hidden={view !== "php"} className="grid grid-cols-1 gap-x-8 gap-y-10 md:grid-cols-2 xl:grid-cols-3">
+        {/* The PHP this site runs, and below it the slowlog */}
+        <div className="flex flex-col gap-10">
+        <section>
+          <PanelHeader title="PHP version" meta={server?.label ?? undefined} />
+          <div className="flex items-center justify-between gap-4 border-b border-border py-3">
+            <span className="eyebrow text-faint">PHP version</span>
+            <Select
+              value={siteData.php_version ?? ""}
+              onChange={async (e) => {
+                if (blockedOnStaging()) return;
+                const val = e.target.value;
+                const previous = siteData.php_version;
+                setSiteData({ ...siteData, php_version: val });
+                try {
+                  const res = await fetch(`/api/sites/${siteData.id}`, {
+                    method: "PATCH",
+                    headers: { "Content-Type": "application/json" },
+                    body: JSON.stringify({ php_version: val })
+                  });
+                  if (!res.ok) {
+                    setSiteData({ ...siteData, php_version: previous });
+                    const errData = await res.json().catch(() => ({}));
+                    toast.error(errData.error || "Failed to update PHP version.");
+                    window.dispatchEvent(new Event("system_logs_updated"));
+                    return;
+                  }
+                  toast.success("PHP runtime updated successfully.");
+                  window.dispatchEvent(new Event("system_logs_updated"));
+                } catch {
+                  setSiteData({ ...siteData, php_version: previous });
+                  toast.error("Network error while updating PHP runtime.");
+                }
+              }}
+              aria-label="PHP version"
+              className="py-[5px] font-mono text-[12px]"
+            >
+              {phpVersionOptions(siteData.php_version).map((v) => (
+                <option key={v} value={v}>{v}</option>
+              ))}
+            </Select>
+          </div>
 
-      {/* Fail2Ban behind Cloudflare — this site's own three jails, from the
-          server's agent. Sits under the zone it bans in. */}
-      <SiteFail2BanSection serverId={server?.id} host={siteData.url} />
+          {/* The cache of compiled PHP this site shares with the others on its PHP version. */}
+          <SiteOpcacheRow data={opcache} serverId={server?.id} host={siteData.url} />
+        </section>
 
-      {/* The server's own firewall for this site: GridPane's 7G settings, and
-          8G where it is installed, with what each did in the last 24 hours. */}
-      <SiteWafSection serverId={server?.id} host={siteData.url} />
+        {/* Slowlog: shown, not editable. GridPane's API answers 422 to every
+            slow log payload, so a control here could only change this app's own
+            copy. See docs/parked-features.md to bring the controls back. */}
+        <section data-slowlog-panel>
+          <PanelHeader title="Slowlog" meta="read-only" />
+          <div className="flex items-center justify-between gap-3 border-b border-border py-3">
+            <div className="min-w-0">
+              <div className="text-[13px] font-semibold">Slow logging</div>
+              <div className="text-pretty text-[12px] text-muted-foreground">Slow request traces</div>
+            </div>
+            <StatusPill tone={siteData.is_php_slowlog ? "ok" : "neutral"}>
+              {siteData.is_php_slowlog == null ? "Not reported" : siteData.is_php_slowlog ? "On" : "Off"}
+            </StatusPill>
+          </div>
+          <SlowlogValue label="slowlog_timeout" value={siteData.php_slowlog_timeout} unit="s" />
+          <SlowlogValue label="slowlog_trace_depth" value={siteData.php_slowlog_trace_depth} />
+
+          <p className="text-pretty mt-3 text-[11.5px] leading-relaxed text-muted-foreground">
+            Read from GridPane at the last sync. GridPane&rsquo;s API does not accept changes to
+            these, so set them in GridPane itself.
+          </p>
+          {siteData.is_php_slowlog && (
+            <p className="mt-2 break-words text-[11.5px] leading-relaxed text-muted-foreground">
+              Traces are written on the server to{" "}
+              <span className="font-mono">/var/www/{siteData.url}/logs/php-slow.log</span>
+            </p>
+          )}
+        </section>
+        </div>
+
+        {/* PHP INI */}
+        <section>
+          <PanelHeader title="PHP INI" meta="php.ini" />
+          <PhpMetricInput label="max_execution_time" metricKey="max_execution_time" value={siteData.max_execution_time} onUpdate={updatePhpSetting} unit="s" />
+          <PhpMetricInput label="max_input_time" metricKey="max_input_time" value={siteData.max_input_time} onUpdate={updatePhpSetting} unit="s" />
+          <PhpMetricInput label="max_input_vars" metricKey="max_input_vars" value={siteData.max_input_vars} onUpdate={updatePhpSetting} />
+          <PhpMetricInput label="memory_limit" metricKey="memory_limit" value={siteData.memory_limit} onUpdate={updatePhpSetting} unit="M" />
+          <PhpMetricInput label="post_max_size" metricKey="post_max_size" value={siteData.post_max_size} onUpdate={updatePhpSetting} unit="M" />
+          <PhpMetricInput label="upload_max_filesize" metricKey="upload_max_filesize" value={siteData.upload_max_filesize} onUpdate={updatePhpSetting} unit="M" />
+          <PhpMetricInput label="max_file_uploads" metricKey="max_file_uploads" value={siteData.max_file_uploads} onUpdate={updatePhpSetting} />
+        </section>
+
+        {/* PHP-FPM */}
+        <section>
+          <PanelHeader title="PHP-FPM" meta="pool" />
+          <div className="flex items-center justify-between gap-3 border-b border-border py-2">
+            <span className="min-w-0 flex-1 truncate font-mono text-[11.5px] text-muted-foreground" title="Process manager (pm)">pm</span>
+            <Select
+              value={siteData.pm || "dynamic"}
+              onChange={(e) => updatePhpSetting("pm", e.target.value)}
+              aria-label="Process manager (pm)"
+              wrapperClassName="shrink-0"
+              className="w-32 py-[5px] font-mono text-[12px]"
+            >
+              <option value="dynamic">dynamic</option>
+              <option value="static">static</option>
+              <option value="ondemand">ondemand</option>
+            </Select>
+          </div>
+          <PhpMetricInput label="pm_max_children" metricKey="pm_max_children" value={siteData.pm_max_children} onUpdate={updatePhpSetting} />
+          <PhpMetricInput label="pm_start_servers" metricKey="pm_start_servers" value={siteData.pm_start_servers} onUpdate={updatePhpSetting} />
+          <PhpMetricInput label="pm_max_requests" metricKey="pm_max_requests" value={siteData.pm_max_requests} onUpdate={updatePhpSetting} />
+          <PhpMetricInput label="pm_process_idle_t" metricKey="pm_process_idle_timeout" value={siteData.pm_process_idle_timeout} onUpdate={updatePhpSetting} unit="s" />
+        </section>
+      </div>
+
+      {/* The zone this hostname sits in, from the WAF inventory. siteData.url is already the
+          staging host on a staging row, so a DNS-only staging record is reported against the right name. */}
+      {view === "cloudflare" && <SiteZoneSection data={zone} host={siteData.url} />}
+
+      {/* This site's own three jails, from the server's agent. */}
+      {view === "fail2ban" && <SiteFail2BanSection data={fail2ban} serverId={server?.id} host={siteData.url} />}
+
+      {/* The server's own firewall for this site: GridPane's 7G settings, and 8G where it is
+          installed, with what each did in the last 24 hours. Then the way to make an exception. */}
+      {view === "waf" && (
+        <div className="flex flex-col gap-10">
+          <SiteWafSection data={waf} serverId={server?.id} host={siteData.url} />
+
+          {/* Below a list of unknown length, so it waits for it. */}
+          {(waf.status !== "loading" || !server) && (
+          <section>
+            <PanelHeader title="7G exception" meta="nginx · waf" />
+            <div className="flex flex-col gap-3 py-3 sm:flex-row sm:items-center sm:justify-between sm:gap-6">
+              <p className="max-w-[68ch] text-pretty text-[12.5px] leading-relaxed text-muted-foreground">
+                When 7G blocks a service you trust, generate the update-safe exception instead of switching a ruleset{"\u00a0"}off.
+              </p>
+              <Button size="sm" variant="solid" onClick={() => setIsWafGeneratorOpen(true)} className="w-full shrink-0 sm:w-auto">
+                <ShieldPlus size={14} strokeWidth={1.75} />
+                Whitelist rule generator
+              </Button>
+            </div>
+          </section>
+          )}
+        </div>
+      )}
+      </div>
 
       {/* Configuration modal */}
       <Modal open={configOpen} onClose={() => setConfigOpen(false)} title="Site configuration">
@@ -679,10 +748,11 @@ function LoadingRow({ label, mono = false, tall = false, className }: { label: s
 }
 
 /** The page while it loads: the same blocks in the same places, so nothing moves when the site arrives. */
-function SiteDetailLoading({ staging }: { staging: boolean }) {
+function SiteDetailLoading({ staging, view }: { staging: boolean; view: SiteView }) {
   return (
-    <div className="flex flex-col gap-10" aria-busy="true">
+    <div className="flex flex-col" aria-busy="true">
       <DetailHeader
+        className={HEADER_OVER_TABS}
         title={null}
         status={<span aria-hidden="true" className="block h-[19px] w-16 animate-pulse rounded-sm bg-panel-2" />}
         facts={null}
@@ -700,46 +770,63 @@ function SiteDetailLoading({ staging }: { staging: boolean }) {
           </>
         }
       />
-      <div className="grid grid-cols-1 gap-y-10 md:grid-cols-2 md:gap-x-8">
-        <section>
-          <PanelHeader title="Environment" />
-          <LoadingRow label="Cloudflare" className="min-h-[46px]" />
-          <LoadingRow label="PHP version" tall />
-          <LoadingRow label="IP address" />
-          <LoadingRow label="Hosted on" />
-        </section>
-        <section className="md:border-l md:border-border md:pl-8">
-          <PanelHeader title="Backup cadence" />
-          <LoadingRow label="" className="min-h-[46px]" />
-          <LoadingRow label="" className="min-h-[46px]" />
-        </section>
-      </div>
-      <div className="grid grid-cols-1 gap-x-8 gap-y-10 border-t border-line-strong pt-8 md:grid-cols-2 xl:grid-cols-4">
-        <section>
-          <PanelHeader title="PHP INI" meta="php.ini" />
-          {["max_execution_time", "max_input_time", "max_input_vars", "memory_limit", "post_max_size", "upload_max_filesize", "max_file_uploads"].map((l) => (
-            <LoadingRow key={l} label={l} mono />
-          ))}
-        </section>
-        <section>
-          <PanelHeader title="PHP-FPM" meta="pool" />
-          {["pm", "pm_max_children", "pm_start_servers", "pm_max_requests", "pm_process_idle_t"].map((l) => (
-            <LoadingRow key={l} label={l} mono />
-          ))}
-        </section>
-        <section>
-          <PanelHeader title="Slowlog" meta="read-only" />
-          <LoadingRow label="Slow logging" tall className="min-h-[63px]" />
-          <LoadingRow label="slowlog_timeout" mono className="min-h-[35px]" />
-          <LoadingRow label="slowlog_trace_depth" mono className="min-h-[35px]" />
-        </section>
-        <section>
-          <PanelHeader title="7G firewall" meta="nginx · waf" />
-          <div className="flex flex-col gap-3 py-3">
-            <span aria-hidden="true" className="block h-[10px] w-full animate-pulse rounded-sm bg-panel-2" />
-            <span aria-hidden="true" className="block h-[10px] w-2/3 animate-pulse rounded-sm bg-panel-2" />
+      <SiteTabs view={view} reports={NO_REPORTS} />
+      <div className="flex flex-col gap-8 pt-7">
+        {view === "overview" ? (
+          <>
+            <SiteStrip reports={NO_REPORTS} />
+            <div className="grid grid-cols-1 gap-y-10 md:grid-cols-2 md:gap-x-8">
+              <section>
+                <PanelHeader title="Environment" />
+                <LoadingRow label="Cloudflare" className="min-h-[46px]" />
+                <LoadingRow label="IP address" />
+                <LoadingRow label="Hosted on" />
+              </section>
+              <div className="flex min-w-0 flex-col gap-10 md:border-l md:border-border md:pl-8">
+                <section>
+                  <PanelHeader title="Backup cadence" />
+                  <LoadingRow label="" className="min-h-[46px]" />
+                  <LoadingRow label="" className="min-h-[46px]" />
+                </section>
+                <section>
+                  <PanelHeader title="Caching" meta="gridpane" />
+                  <LoadingRow label="page_cache" mono />
+                  <LoadingRow label="cache_ttl" mono />
+                </section>
+              </div>
+            </div>
+          </>
+        ) : view === "php" ? (
+          <div className="grid grid-cols-1 gap-x-8 gap-y-10 md:grid-cols-2 xl:grid-cols-3">
+            <div className="flex flex-col gap-10">
+              <section>
+                <PanelHeader title="PHP version" />
+                <LoadingRow label="PHP version" tall />
+                <LoadingRow label="PHP code cache" className="min-h-[140px] items-start" />
+              </section>
+              <section>
+                <PanelHeader title="Slowlog" meta="read-only" />
+                <LoadingRow label="" className="min-h-[63px]" />
+                <LoadingRow label="slowlog_timeout" mono className="min-h-[34px]" />
+                <LoadingRow label="slowlog_trace_depth" mono className="min-h-[34px]" />
+              </section>
+            </div>
+            <section>
+              <PanelHeader title="PHP INI" meta="php.ini" />
+              {["max_execution_time", "max_input_time", "max_input_vars", "memory_limit", "post_max_size", "upload_max_filesize", "max_file_uploads"].map((l) => (
+                <LoadingRow key={l} label={l} mono />
+              ))}
+            </section>
+            <section>
+              <PanelHeader title="PHP-FPM" meta="pool" />
+              {["pm", "pm_max_children", "pm_start_servers", "pm_max_requests", "pm_process_idle_t"].map((l) => (
+                <LoadingRow key={l} label={l} mono />
+              ))}
+            </section>
           </div>
-        </section>
+        ) : (
+          <Skeleton className="h-24 w-full" />
+        )}
       </div>
     </div>
   );

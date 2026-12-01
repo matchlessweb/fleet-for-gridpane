@@ -59,6 +59,11 @@
 @custom-variant dark (&:is(.dark *));
 
 @layer base {
+  /* A page whose tab row sticks to the top: a focused control or a target scrolled into view stops
+     below the row, not under it. The tabs themselves are already there, so they ask for no room. */
+  #main-scroll-container:has([data-detail-tabs]) { scroll-padding-top: 60px; }
+  [data-detail-tabs] [data-tab-key] { scroll-margin-top: -60px; }
+
   /* Paper (light, DEFAULT) */
   :root {
     --background: #FAFAF7;

@@ -29,8 +29,8 @@ const SECONDS = {
   "doctor:test": 100, "opcache:test": 120,
   // Measured on the runner on 2026-11-30.
   "wafrefresh:test": 229,
-  // Not run there yet: an estimate, four times a recent Mac.
-  "serverretire:test": 70,
+  // Measured on the runner on 2026-12-01.
+  "serverretire:test": 31,
 };
 const DEFAULT_SECONDS = 20;
 

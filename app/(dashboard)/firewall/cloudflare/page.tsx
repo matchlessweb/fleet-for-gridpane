@@ -5,6 +5,7 @@ import Link from "next/link";
 import { createClient } from "@/lib/supabase/client";
 import { Callout, Figure, Figures, PageHeader, PanelHeader, Select, Skeleton } from "@/components/ui";
 import { FirewallTabs } from "@/components/security/firewall-tabs";
+import { siteHref } from "@/lib/detail-tabs";
 import { RunMissing, RunStamp, RunStampSkeleton, useLatestWafRun, useWafRefreshes } from "@/components/cloudflare/run-stamp";
 import { FindingsList, ZonePills, zoneHref } from "@/components/cloudflare/zone-posture";
 import {
@@ -84,7 +85,7 @@ function ZoneRow({ zone, sites, showFindings }: { zone: ZoneSummary; sites: Site
               <span key={s.id}>
                 {i > 0 && ", "}
                 <Link
-                  href={`/sites/${s.id}`}
+                  href={siteHref(s.id, "cloudflare")}
                   className="font-medium text-foreground underline decoration-primary decoration-[1.5px] underline-offset-[3px] hover:decoration-2"
                 >
                   {siteRefText(s, sites)}
@@ -260,7 +261,7 @@ export default function CloudflareWafPage() {
                 <span key={s.id}>
                   {i > 0 && ", "}
                   <Link
-                    href={`/sites/${s.id}`}
+                    href={siteHref(s.id, "cloudflare")}
                     className="font-medium text-foreground underline decoration-primary decoration-[1.5px] underline-offset-[3px] hover:decoration-2"
                   >
                     {siteRefText(s, join.unmatchedSites)}

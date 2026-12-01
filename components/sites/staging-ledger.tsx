@@ -71,20 +71,14 @@ export function StagingLedger({ siteId, siteUrl }: { siteId: number; siteUrl: st
     window.dispatchEvent(new Event("schedules_updated"));
   };
 
-  if (isLoading) {
-    return (
-      <div className="flex items-center gap-2 text-[13px] text-faint">
-        <Loader2 size={14} className="animate-spin" /> Reading staging ledger...
-      </div>
-    );
-  }
-
   return (
     <div className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center gap-3">
         <GitBranch size={15} strokeWidth={1.75} className="text-faint" />
         <span className="text-[13px] font-semibold">Staging environment</span>
-        {isActive === null ? (
+        {isLoading ? (
+          <span aria-hidden="true" className="block h-[19px] w-28 animate-pulse rounded-sm bg-panel-2" />
+        ) : isActive === null ? (
           <StatusPill tone="warn">Not recorded</StatusPill>
         ) : isActive ? (
           <StatusPill tone="ok">Live</StatusPill>
@@ -96,7 +90,7 @@ export function StagingLedger({ siteId, siteUrl }: { siteId: number; siteUrl: st
       <p className="text-[12.5px] leading-relaxed text-faint">
         Recorded here, not read from GridPane — its API exposes no staging
         environment, so this cannot be synced or verified automatically. Check
-        GridPane&rsquo;s Staging page and record what you see.
+        GridPane&rsquo;s Staging page and record what you{"\u00a0"}see.
         {notedAt && (
           <> Last recorded {new Date(notedAt).toLocaleDateString()}.</>
         )}
@@ -105,14 +99,14 @@ export function StagingLedger({ siteId, siteUrl }: { siteId: number; siteUrl: st
       <div className="flex flex-wrap gap-2">
         <Button
           onClick={() => record(true)}
-          disabled={isSaving || isActive === true}
+          disabled={isLoading || isSaving || isActive === true}
           className="flex-1 sm:flex-none"
         >
           {isSaving ? <Loader2 size={14} className="animate-spin" /> : null} Staging is live
         </Button>
         <Button
           onClick={() => record(false)}
-          disabled={isSaving || isActive === false}
+          disabled={isLoading || isSaving || isActive === false}
           className="flex-1 sm:flex-none"
         >
           {isSaving ? <Loader2 size={14} className="animate-spin" /> : null} No staging

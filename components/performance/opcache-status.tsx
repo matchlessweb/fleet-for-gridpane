@@ -30,24 +30,23 @@ import {
   type ServerOpcacheRow,
   type Tone,
 } from "@/lib/opcache-status";
+import { serverHref, siteHref, type OpcLoaded } from "@/lib/detail-tabs";
 
 /* ------------------------------------------------------------------ */
 /* Data                                                               */
 /* ------------------------------------------------------------------ */
 
-type Loaded =
-  | { status: "loading" }
-  | { status: "error"; message: string }
-  | { status: "ready"; servers: ServerOpcacheRow[]; versions: PhpOpcacheRow[] };
-
 /**
  * The code cache report for one server, or for every server when serverId is
  * "all". Refetches when a server's row changes: the report function writes that
  * row last, so the version rows are already in when the change arrives.
+ *
+ * Call it once per page and pass the answer down: supabase-js hands a second
+ * caller the same channel, and adding a listener to a joined channel throws.
  */
-function useOpcache(serverId: number | "all" | undefined): Loaded {
+export function useOpcache(serverId: number | "all" | undefined): OpcLoaded {
   const supabase = useMemo(() => createClient(), []);
-  const [state, setState] = useState<Loaded>({ status: "loading" });
+  const [state, setState] = useState<OpcLoaded>({ status: "loading" });
 
   useEffect(() => {
     if (!serverId) return;
@@ -113,14 +112,13 @@ const count = (n: number) => n.toLocaleString("en-US");
 /* ------------------------------------------------------------------ */
 
 export function ServerOpcachePanel({
-  serverId,
+  data,
   siteIds,
 }: {
-  serverId: number;
+  data: OpcLoaded;
   /** hostname → sites.id, for the folders that are GridPane sites. */
   siteIds: Record<string, number>;
 }) {
-  const data = useOpcache(serverId);
   const now = useNow();
 
   const body = (() => {
@@ -159,7 +157,7 @@ export function ServerOpcachePanel({
   })();
 
   return (
-    <section data-opc-server className="flex flex-col gap-5 border-t border-line-strong pt-8">
+    <section data-opc-server className="flex flex-col gap-5">
       <h2 className="text-balance text-[20px] font-extrabold tracking-[-0.02em]">{TITLE}</h2>
       {body}
     </section>
@@ -267,7 +265,7 @@ function SharingList({ row, siteIds }: { row: PhpOpcacheRow; siteIds: Record<str
               <div className="flex flex-wrap items-baseline justify-between gap-x-3 gap-y-0.5">
                 {id ? (
                   <Link
-                    href={`/sites/${id}`}
+                    href={siteHref(id, "php")}
                     className="min-w-0 text-[12.5px] font-semibold underline decoration-border decoration-[1.5px] underline-offset-[3px] [overflow-wrap:anywhere] hover:decoration-primary"
                   >
                     {label}
@@ -307,18 +305,42 @@ function SharingList({ row, siteIds }: { row: PhpOpcacheRow; siteIds: Record<str
 }
 
 /* ------------------------------------------------------------------ */
-/* Site page: one row in the Environment list                         */
+/* Site page: one row on the PHP tab                                 */
 /* ------------------------------------------------------------------ */
 
-export function SiteOpcacheRow({ serverId, host }: { serverId: number | undefined; host: string }) {
-  const data = useOpcache(serverId);
+/** The row when there is nothing to measure: it says why, as the PHP tab's dot does. */
+function SiteOpcacheNote({ tone, label, children }: { tone: "warn" | "neutral"; label: string; children: string }) {
+  return (
+    <div data-opc-site-row data-tone={tone} className="border-b border-border py-3">
+      <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+        <span className="eyebrow text-faint">PHP code cache</span>
+        <StatusPill tone={tone}>{label}</StatusPill>
+      </div>
+      <p className="text-pretty mt-1.5 text-[12px] leading-relaxed text-muted-foreground">{children}</p>
+    </div>
+  );
+}
+
+export function SiteOpcacheRow({ data, serverId, host }: { data: OpcLoaded; serverId: number | undefined; host: string }) {
   const now = useNow();
-  if (!serverId || data.status !== "ready") return null;
+  if (!serverId) return null;
+  if (data.status === "loading") {
+    // As tall as the row usually is, so what follows does not step down when it arrives.
+    return (
+      <div aria-hidden="true" className="flex min-h-[140px] flex-col gap-3 border-b border-border py-3">
+        <span className="eyebrow text-faint">PHP code cache</span>
+        <span className="block h-[10px] w-3/4 animate-pulse rounded-sm bg-panel-2" />
+        <span className="block h-[10px] w-1/2 animate-pulse rounded-sm bg-panel-2" />
+      </div>
+    );
+  }
+  if (data.status === "error") return <SiteOpcacheNote tone="warn" label="Could not be read">{tie(`The report could not be read: ${data.message}`)}</SiteOpcacheNote>;
   const server = data.servers[0] ?? null;
-  if (!server) return null; // the server's agent has not sent this report yet
+  if (!server) return <SiteOpcacheNote tone="warn" label="Not reported">{tie("The server's agent has not sent this report.")}</SiteOpcacheNote>;
   const stale = reportStale(server.reported_at, now);
   const cache = siteCache(data.versions, host);
-  if (!cache) return null;
+  if (!cache && stale) return <SiteOpcacheNote tone="warn" label="Not reported">{tie(`The server last reported ${ageText(server.reported_at, now)}.`)}</SiteOpcacheNote>;
+  if (!cache) return <SiteOpcacheNote tone="neutral" label="Not in the report">{tie("No PHP pool is listed for this site.")}</SiteOpcacheNote>;
   const meta = versionMeta(cache.row, now);
   const worst = stale ? null : findings(cache.row, now)[0] ?? null;
 
@@ -339,7 +361,7 @@ export function SiteOpcacheRow({ serverId, host }: { serverId: number | undefine
         )}
       </p>
       <Link
-        href={`/servers/${serverId}`}
+        href={serverHref(serverId, "cache")}
         className="eyebrow mt-1.5 inline-block text-foreground underline decoration-primary decoration-[1.5px] underline-offset-[3px] hover:decoration-2"
       >
         Server view

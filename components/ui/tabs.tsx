@@ -95,7 +95,14 @@ export function Tabs({
   React.useEffect(() => {
     const nav = navRef.current;
     if (!nav || !activeKey || nav.scrollWidth <= nav.clientWidth) return;
-    nav.querySelector<HTMLElement>(`[data-tab-key="${CSS.escape(activeKey)}"]`)?.scrollIntoView({ block: "nearest", inline: "nearest" });
+    // Sideways only: scrollIntoView would also move the page under a row that sticks to its top.
+    const el = nav.querySelector<HTMLElement>(`[data-tab-key="${CSS.escape(activeKey)}"]`);
+    if (!el) return;
+    // With room beside it, so a row that fades at its edge does not fade the open tab.
+    const left = el.offsetLeft - 36;
+    const right = el.offsetLeft + el.offsetWidth + 36;
+    if (left < nav.scrollLeft) nav.scrollLeft = left;
+    else if (right > nav.scrollLeft + nav.clientWidth) nav.scrollLeft = right - nav.clientWidth;
   }, [activeKey]);
 
   const onKeyDown = (e: React.KeyboardEvent<HTMLElement>) => {
@@ -166,6 +173,7 @@ export function Tab({
   short,
   count,
   icon,
+  flag,
   className,
   ...rest
 }: {
@@ -175,6 +183,13 @@ export function Tab({
   short?: string;
   count?: number | null;
   icon?: React.ReactNode;
+  /**
+   * Something behind this tab needs a look: a dot at the label's top right, and its words for a
+   * screen reader. It sits in the gap between tabs and takes no room, so it moves nothing when it
+   * arrives. The row's last tab needs that gap too: give the row `pr-[9px]`. A row that changes the
+   * tab's top padding sets `--tab-flag-top` with it.
+   */
+  flag?: { tone: "warn" | "danger"; words: string } | null;
   className?: string;
 } & Omit<React.ComponentProps<typeof Link>, "href" | "children" | "className">) {
   const { activeKey, size } = React.useContext(TabsContext);
@@ -200,6 +215,16 @@ export function Tab({
         <span className="hidden min-w-[2ch] font-mono text-[10.5px] font-normal tabular-nums text-faint sm:inline-block">
           {count}
         </span>
+      )}
+      {flag && (
+        <>
+          <span
+            aria-hidden="true"
+            data-tab-flag={flag.tone}
+            className={cn("absolute -right-[9px] top-[var(--tab-flag-top,5px)] h-[6px] w-[6px] rounded-full", flag.tone === "danger" ? "bg-danger" : "bg-warning")}
+          />
+          <span className="sr-only">{`, needs a look: ${flag.words}`}</span>
+        </>
       )}
     </Link>
   );

@@ -2,7 +2,7 @@
 
 import * as React from "react";
 import { cn } from "@/lib/utils";
-import { claimOverlay, releaseOverlay } from "./overlay-bus";
+import { claimOverlay, refocusIfLost, releaseOverlay } from "./overlay-bus";
 import { Panel } from "./panel";
 import { Sheet } from "./sheet";
 import { useIsPhone } from "./use-media";
@@ -53,7 +53,12 @@ function Dropdown({ onClose, anchorRef, label, className, children }: Omit<Popov
     const close = () => onCloseRef.current();
     const anchor = anchorRef.current;
     const trigger = anchor?.querySelector<HTMLElement>("button");
-    claimOverlay(close);
+    // On Back, focus that was inside goes back to the trigger once the panel is gone.
+    let wentBack = false;
+    claimOverlay(close, () => {
+      wentBack = true;
+      close();
+    });
     (autofocusTarget(panelRef.current) ?? panelRef.current)?.focus({ preventScroll: true });
 
     // While a question is open on top (the page, this panel included, is
@@ -74,6 +79,7 @@ function Dropdown({ onClose, anchorRef, label, className, children }: Omit<Popov
       document.removeEventListener("mousedown", onPointerDown);
       document.removeEventListener("keydown", onKeyDown);
       releaseOverlay(close);
+      if (wentBack) refocusIfLost(trigger);
     };
   }, [anchorRef]);
 

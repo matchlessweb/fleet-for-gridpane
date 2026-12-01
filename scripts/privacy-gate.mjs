@@ -35,7 +35,8 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync, readdirSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join, relative, resolve } from "node:path";
+import { dirname, join, relative, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
 
 const args = process.argv.slice(2);
 const opt = (name) => { const i = args.indexOf(name); return i === -1 ? null : (args[i + 1] ?? ""); };
@@ -48,7 +49,7 @@ for (let i = 0; i < args.length; i++) {
 }
 const genericOnly = args.includes("--generic-only");
 const quiet = args.includes("--quiet");
-const here = resolve(new URL(".", import.meta.url).pathname);
+const here = dirname(fileURLToPath(import.meta.url)); // never .pathname: it writes a space in the folder's name as %20
 const tree = resolve(opt("--tree") || process.cwd());
 const allowFile = opt("--allowlist") || join(here, "privacy-allowlist.txt");
 const denyFile = opt("--denylist") || process.env.FLEET_PRIVACY_DENYLIST || join(process.env.XDG_CONFIG_HOME || join(homedir(), ".config"), "fleet/privacy-denylist");
@@ -77,6 +78,7 @@ files = files.filter((f) => existsSync(join(tree, f)));
 /* ── the lists ───────────────────────────────────────────────────────────── */
 const readList = (file) => readFileSync(file, "utf8").split("\n").map((l) => l.replace(/\s+#.*$/, "").trim()).filter((l) => l && !l.startsWith("#"));
 const allowLines = existsSync(allowFile) ? readList(allowFile) : [];
+if (!existsSync(allowFile)) console.error(`No allowlist at ${allowFile}: every public name below is counted as a finding.`);
 const IN_FILE = /^in ([^:]+): (.+)$/;
 // path -> the exact texts permitted in that file
 const allowedText = new Map();

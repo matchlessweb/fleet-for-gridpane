@@ -162,6 +162,17 @@ checks() {
   run --tree
   ok "an option with no value: usage, exit 2" "$LAST/$RC" "privacy_gate=blind/2"
 
+  echo "Its own allowlist, found beside the script (no --allowlist):"
+  mkdir -p "$T/a folder & 100%25"; cp "$GATE" "$T/a folder & 100%25/privacy-gate.mjs"; cp "$ALLOW" "$T/a folder & 100%25/privacy-allowlist.txt"
+  clean_tree
+  OUT="$(node "$T/a folder & 100%25/privacy-gate.mjs" --tree "$T/tree" --denylist "$DENY" 2>&1)"; RC=$?; LAST="$(printf '%s\n' "$OUT" | tail -1)"
+  ok "a folder with a space in its name: still clean, exit 0" "$LAST/$RC" "privacy_gate=clean/0"
+  has "and its names were read" "$OUT" "3 allowed names, 1 permitted texts"
+  hasnt "and nothing is said about a missing list" "$OUT" "No allowlist at"
+  run --tree "$T/tree" --denylist "$DENY" --allowlist "$T/no-such-list" --quiet
+  has "no allowlist: it says so, quiet or not" "$OUT" "No allowlist at $T/no-such-list"
+  ok "and its names are findings" "$LAST/$RC" "privacy_gate=findings/1"
+
   echo "The findings file:"
   plant src/a.sh "ssh root${A}$IP4 and $TERM_WHOLE"; gate --json "$T/out.json" --quiet
   ok "quiet still ends with the verdict" "$LAST/$RC" "privacy_gate=findings/1"
@@ -212,6 +223,8 @@ if [ "${1:-}" = "--controls" ]; then
   try "a permitted text is never blanked"            's.replace("for (const text of permitted) row = row.split(text).join(\" \".repeat(text.length));", "")'
   try "a permitted text blanks its whole line"       's.replace("row = row.split(text).join(\" \".repeat(text.length));", "if (row.includes(text)) row = \"\";")'
   try "the allowlist file is never checked"          's.replace("const permitted = file === allowFileRel ? ", "if (file === allowFileRel) continue; const permitted = false ? ")'
+  try "a space in the folder name loses the allowlist" 's.replace("const here = dirname(fileURLToPath(import.meta.url))", "const here = resolve(new URL(\".\", import.meta.url).pathname)")'
+  try "a missing allowlist is not mentioned"      's.replace("if (!existsSync(allowFile)) console.error", "if (false) console.error")'
   try "the built-in checks are skipped"           's.replace("for (const c of CHECKS) {", "for (const c of []) {")'
   echo "controls: $CAUGHT caught, $MISSED missed, of $((CAUGHT+MISSED))"
   [ "$MISSED" = 0 ] || exit 1

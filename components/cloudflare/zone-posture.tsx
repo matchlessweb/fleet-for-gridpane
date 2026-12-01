@@ -23,7 +23,8 @@ import {
   type ZoneDetail,
   type ZoneSummary,
 } from "@/lib/cloudflare-waf";
-import { RunMissing, RunStamp, useLatestWafRun, useWafRefreshes } from "./run-stamp";
+import { RunMissing, RunStamp, useLatestWafRun, useWafRefreshes, type RefreshState, type RunState } from "./run-stamp";
+import { siteHref, type ZoneLoaded } from "@/lib/detail-tabs";
 
 export const zoneHref = (name: string) => `/firewall/cloudflare/${encodeURIComponent(name)}`;
 
@@ -347,7 +348,7 @@ export function ZonePosture({
                   {sites.map((s) => (
                     <Link
                       key={s.id}
-                      href={`/sites/${s.id}`}
+                      href={siteHref(s.id, "cloudflare")}
                       className="font-medium text-foreground underline decoration-primary decoration-[1.5px] underline-offset-[3px] hover:decoration-2"
                     >
                       {siteRefText(s, sites)}
@@ -415,12 +416,16 @@ export function ZonePosture({
   );
 }
 
-/**
- * SiteZoneSection — the Cloudflare zone for one GridPane site, on that site's
- * own page. The link is a hostname match made here, not a stored relation, so
- * a site with no zone says so in words instead of rendering an empty panel.
- */
-export function SiteZoneSection({ host }: { host: string }) {
+/** Everything the Cloudflare tab of one site shows. The page loads it once, for the tab, its dot and the status strip. */
+export type SiteZone = {
+  runState: RunState;
+  refresh: RefreshState | null;
+  /** `undefined` while it loads, `null` when no zone covers the hostname. */
+  zone: ZoneDetail | null | undefined;
+  error: string | null;
+};
+
+export function useSiteZone(host: string | undefined): SiteZone {
   const supabase = useMemo(() => createClient(), []);
   const runState = useLatestWafRun();
   const refresh = useWafRefreshes();
@@ -428,6 +433,7 @@ export function SiteZoneSection({ host }: { host: string }) {
   const [error, setError] = useState<string | null>(null);
 
   useEffect(() => {
+    if (!host) return;
     let cancelled = false;
     (async () => {
       const names = await supabase.from("cloudflare_zones").select("name");
@@ -452,8 +458,28 @@ export function SiteZoneSection({ host }: { host: string }) {
     };
   }, [supabase, host]);
 
+  return { runState, refresh, zone, error };
+}
+
+/** The same four answers in the shape the dot and the strip read. */
+export function zoneLoaded({ runState, refresh, zone, error }: SiteZone): ZoneLoaded<ZoneDetail> {
+  if (runState.status === "error") return { status: "error", message: runState.message };
+  if (error) return { status: "error", message: error };
+  if (runState.status === "loading" || zone === undefined || refresh === null) return { status: "loading" };
+  if (runState.status === "empty") return { status: "no-run" };
+  return { status: "ready", zone, run: runState.run, refreshes: refresh.rows };
+}
+
+/**
+ * SiteZoneSection — the Cloudflare zone for one GridPane site, on that site's
+ * own page. The link is a hostname match made here, not a stored relation, so
+ * a site with no zone says so in words instead of rendering an empty panel.
+ */
+export function SiteZoneSection({ data, host }: { data: SiteZone; host: string }) {
+  const { runState, refresh, zone, error } = data;
+
   return (
-    <section data-waf-site-section className="flex flex-col gap-5 border-t border-line-strong pt-8">
+    <section data-waf-site-section className="flex flex-col gap-5">
       <div className="flex flex-wrap items-baseline gap-x-3.5 gap-y-2">
         <h2 className="text-balance text-[20px] font-extrabold tracking-[-0.02em]">Cloudflare WAF</h2>
         {zone && <ZonePills zone={zone} />}

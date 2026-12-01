@@ -41,7 +41,7 @@ ENVEOF
     # No script may run a settings file. Looked for in every shell script but the tests, which hold such lines as samples.
     local n hits
     n="$(ls "$S"/*.sh | grep -vc '/test-[^/]*$')"
-    hits="$(grep -lE '(^|[;&|][[:space:]]*)(\.|source)[[:space:]]+("?\$\{?[A-Za-z_]*ENV[A-Za-z_]*\}?"?|[^[:space:]]*\.env[^[:space:]]*|[^[:space:]]*fleet_env_file[^[:space:]]*)' "$S"/*.sh 2>/dev/null | xargs -n1 basename 2>/dev/null | grep -v '^test-' | tr '\n' ' ')"
+    hits="$(grep -lE '(^|[;&|][[:space:]]*)(\.|source)[[:space:]]+("?\$\{?[A-Za-z_]*ENV[A-Za-z_]*\}?"?|[^[:space:]]*\.env[^[:space:]]*|[^[:space:]]*fleet_env_file[^[:space:]]*)' "$S"/*.sh 2>/dev/null | sed 's|.*/||' | grep -v '^test-' | tr '\n' ' ')"
     check "none of the $n shell scripts (tests aside) runs a settings file" "${hits:-none}" "none"
     printf 'set -a; . "$ENV_FILE"; set +a\n' > "$T/planted.sh"
     check "control: the search sees a planted line that runs one" "$(grep -cE '(^|[;&|][[:space:]]*)(\.|source)[[:space:]]+("?\$\{?[A-Za-z_]*ENV[A-Za-z_]*\}?"?|[^[:space:]]*\.env[^[:space:]]*|[^[:space:]]*fleet_env_file[^[:space:]]*)' "$T/planted.sh")" "1"

@@ -6,7 +6,7 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { ChevronDown, ShieldCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
-import { Panel, TabLabel, tabClasses, claimOverlay, releaseOverlay } from "@/components/ui";
+import { Panel, TabLabel, tabClasses, claimOverlay, refocusIfLost, releaseOverlay } from "@/components/ui";
 import { ALLOW_AN_IP_EVENT, FIREWALL_SECTIONS, firewallSectionFor } from "@/components/security/firewall-sections";
 import { useFirewallCounts } from "@/components/security/use-firewall-counts";
 
@@ -58,8 +58,17 @@ export function FirewallMenu({ isActive }: { isActive: boolean }) {
   // One overlay at a time: opening this closes search or the action log, and the reverse.
   useEffect(() => {
     if (!open) return;
-    claimOverlay(hide);
-    return () => releaseOverlay(hide);
+    const chevron = chevronRef.current;
+    // On Back, focus that was inside goes back to the chevron once the menu is gone.
+    let wentBack = false;
+    claimOverlay(hide, () => {
+      wentBack = !!panelRef.current?.contains(document.activeElement); // not when a hover opened it
+      hide();
+    });
+    return () => {
+      releaseOverlay(hide);
+      if (wentBack) refocusIfLost(chevron);
+    };
   }, [open, hide]);
 
   // Outside press, Esc, and any scroll or resize close it (closing beats chasing the trigger).

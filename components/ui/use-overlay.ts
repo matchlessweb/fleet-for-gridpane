@@ -59,7 +59,7 @@ export function autofocusTarget(root: HTMLElement | null | undefined): HTMLEleme
 
 /**
  * useOverlay — what every modal surface shares. While `open`: it is the one
- * overlay (overlay-bus), Escape closes it, the rest of the page cannot be
+ * overlay (overlay-bus), Escape or the browser's Back closes it, the rest of the page cannot be
  * focused, clicked or read aloud, Tab stays inside, and focus goes back to
  * where it came from on close.
  *
@@ -120,11 +120,14 @@ export function useOverlay(
       }
     };
     document.addEventListener("keydown", onKeyDown);
+    // Back and Forward close it. The overlay bus does that for what holds its claim; a stacked question has none.
+    if (stack) window.addEventListener("popstate", close);
 
     lock();
 
     return () => {
       document.removeEventListener("keydown", onKeyDown);
+      if (stack) window.removeEventListener("popstate", close);
       unlock();
       release(mine);
       if (!stack) releaseOverlay(close);

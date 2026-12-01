@@ -32,3 +32,4 @@ export * from "./filter-bar";
 export * from "./code-block";
 export * from "./detail-header";
 export * from "./summary-strip";
+export * from "./status-strip";
