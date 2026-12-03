@@ -2,7 +2,7 @@
 
 import { useEffect, useMemo, useState } from "react";
 import Link from "next/link";
-import { ShieldCheck } from "lucide-react";
+import { ShieldBan, ShieldCheck } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import {
   Button,
@@ -15,6 +15,7 @@ import {
   type Column,
 } from "@/components/ui";
 import { IpAllowlistManager } from "@/components/security/ip-allowlist-manager";
+import { BLOCK_AN_IP_EVENT, BlockAnIp } from "@/components/security/block-an-ip";
 import { FirewallTabs } from "@/components/security/firewall-tabs";
 import { ALLOW_AN_IP_EVENT } from "@/components/security/firewall-sections";
 import {
@@ -29,8 +30,9 @@ import { OtherAddresses, RangesSource, WebLockPill } from "@/components/security
 import { useCloudflareRanges } from "@/components/security/use-cloudflare-ranges";
 import type { Database } from "@/lib/database.types";
 import { useCloudflareIpRules } from "@/components/security/use-cloudflare-ip-rules";
-import { blockStatus, normalIp, type BlockStatus } from "@/lib/ip-block-status";
+import { blockStatus, normalIp, shortLabel, type BlockStatus } from "@/lib/ip-block-status";
 import { LAYER_LABELS, type Layer } from "@/lib/ip-blocking";
+import { deniedFor, readNginxDenies, SERVER_WIDE } from "@/lib/nginx-denies";
 
 type AllowRow = Database["public"]["Tables"]["ip_allowlist"]["Row"];
 type BlockRow = Database["public"]["Tables"]["ip_blocks"]["Row"];
@@ -68,6 +70,8 @@ export default function FirewallPage() {
   const [allows, setAllows] = useState<AllowRow[]>([]);
   const [blocks, setBlocks] = useState<BlockRow[]>([]);
   const [siteUrls, setSiteUrls] = useState<Map<number, string>>(new Map());
+  const [siteList, setSiteList] = useState<{ id: number; url: string; serverId: number | null }[]>([]);
+  const [blockOpen, setBlockOpen] = useState(false);
   const [states, setStates] = useState<Record<number, FirewallState>>({});
   const [loading, setLoading] = useState(true);
   const [allowOpen, setAllowOpen] = useState(false);
@@ -96,6 +100,19 @@ export default function FirewallPage() {
     }
     return () => window.removeEventListener(ALLOW_AN_IP_EVENT, onEvent);
   }, []);
+
+  // "Block an IP" from the Firewall menu: an event when this page is open, or ?block=1.
+  useEffect(() => {
+    const open = () => setBlockOpen(true);
+    window.addEventListener(BLOCK_AN_IP_EVENT, open);
+    const url = new URL(window.location.href);
+    if (url.searchParams.get("block") === "1") {
+      url.searchParams.delete("block");
+      window.history.replaceState(window.history.state, "", `${url.pathname}${url.search}${url.hash}`);
+      queueMicrotask(open);
+    }
+    return () => window.removeEventListener(BLOCK_AN_IP_EVENT, open);
+  }, []);
   const [refreshKey, setRefreshKey] = useState(0);
   const [myIp, setMyIp] = useState<string | null>(null);
   const [myIpKnown, setMyIpKnown] = useState(false);
@@ -108,7 +125,7 @@ export default function FirewallPage() {
         supabase.from("ip_allowlist").select("*").is("removed_at", null).order("created_at", { ascending: false }),
         supabase.from("ip_blocks").select("*").is("removed_at", null).order("created_at", { ascending: false }),
         supabase.from("server_firewall_state").select("*"),
-        supabase.from("sites").select("id,url"),
+        supabase.from("sites").select("id,url,server_id"),
       ]);
       if (cancelled) return;
       if (serverRes.error) console.error("Servers fetch failed", serverRes.error);
@@ -120,6 +137,9 @@ export default function FirewallPage() {
       setAllows(allowRes.data ?? []);
       setBlocks(blockRes.data ?? []);
       setSiteUrls(new Map((siteRes.data ?? []).filter((r) => r.url).map((r) => [r.id, r.url as string])));
+      setSiteList(
+        (siteRes.data ?? []).filter((r) => r.url).map((r) => ({ id: r.id, url: r.url as string, serverId: r.server_id ?? null })),
+      );
       setStates(
         Object.fromEntries(((stateRes.data ?? []) as FirewallState[]).map((s) => [s.server_id, s]))
       );
@@ -181,18 +201,15 @@ export default function FirewallPage() {
       const serverId = row.server_id ?? 0;
       const state = states[serverId];
       const url = row.site_id ? siteUrls.get(row.site_id) : undefined;
-      const nginx = new Set<string>();
-      const denies = state?.nginx_denies;
-      if (url && denies && typeof denies === "object" && !Array.isArray(denies)) {
-        const list = (denies as Record<string, unknown>)[url];
-        if (Array.isArray(list)) for (const a of list) if (typeof a === "string") nginx.add(normalIp(a));
-      }
+      // A site's row is in force if the site or the whole server denies it; a
+      // server row only if a server-wide include does.
+      const nginx = new Set(deniedFor(state?.nginx_denies, url).map(normalIp));
       const status = blockStatus(row, {
         serverIps: state ? (row.layer === "ufw" ? new Set((state.ufw_denied_ips ?? []).map(normalIp)) : nginx) : null,
         cloudflare: row.layer === "cloudflare" ? cfRules.readFor(url) : null,
       });
       if (row.layer === "ufw") accounted.add(`${serverId}|ufw|${normalIp(row.ip)}`);
-      if (row.layer === "nginx" && url) accounted.add(`${serverId}|nginx · ${url}|${normalIp(row.ip)}`);
+      if (row.layer === "nginx") accounted.add(`${serverId}|nginx · ${url ?? SERVER_WIDE}|${normalIp(row.ip)}`);
       out.push({
         key: `l-${row.id}`,
         ip: row.ip,
@@ -207,8 +224,9 @@ export default function FirewallPage() {
       const label = names.get(state.server_id) ?? `node ${state.server_id}`;
       const found: { ip: string; where: string; url?: string }[] = [];
       for (const ip of state.ufw_denied_ips ?? []) found.push({ ip, where: "ufw" });
-      for (const [site, ips] of Object.entries(state.nginx_denies ?? {})) {
-        for (const ip of ips) found.push({ ip, where: `nginx · ${site}`, url: site });
+      for (const [site, ips] of Object.entries(readNginxDenies(state.nginx_denies))) {
+        // "*" is a server-wide include: no one site, so the row reads "<server>, whole server".
+        for (const ip of ips) found.push({ ip, where: `nginx · ${site}`, url: site === SERVER_WIDE ? undefined : site });
       }
       for (const f of found) {
         if (accounted.has(`${state.server_id}|${f.where}|${normalIp(f.ip)}`)) continue;
@@ -434,11 +452,13 @@ export default function FirewallPage() {
       skeleton: "w-16",
       sortValue: (e) => (e.status ? STATE_ORDER[e.status.state] : 4),
       sortWords: ["needs a look first", "in place first"],
-      cell: (e) =>
+      cell: (e, where) =>
         e.status ? (
-          <StatusPill tone={e.status.tone} className="max-w-full whitespace-normal">{e.status.label}</StatusPill>
+          <StatusPill tone={e.status.tone} className="max-w-full whitespace-normal">
+            {where === "phone" ? shortLabel(e.status) : e.status.label}
+          </StatusPill>
         ) : (
-          <StatusPill tone="neutral">Found, not recorded</StatusPill>
+          <StatusPill tone="neutral">Not recorded</StatusPill>
         ),
     },
   ];
@@ -455,6 +475,10 @@ export default function FirewallPage() {
     <div className="flex flex-col gap-8">
       <div className="flex flex-col gap-4">
         <PageHeader title="Firewall" stamp={loading ? "Loading" : `${servers.length} nodes`}>
+          <Button size="sm" onClick={() => setBlockOpen(true)} className="touch-hit">
+            <ShieldBan size={14} strokeWidth={1.75} />
+            Block an IP
+          </Button>
           <Button variant="solid" size="sm" onClick={() => openAllow(false)} className="touch-hit">
             <ShieldCheck size={14} strokeWidth={1.75} />
             Allow an IP
@@ -613,6 +637,13 @@ export default function FirewallPage() {
 
 
       {allowManager}
+      <BlockAnIp
+        open={blockOpen}
+        onClose={() => setBlockOpen(false)}
+        servers={servers.map((sv) => ({ id: sv.id, label: sv.label ?? `node ${sv.id}` }))}
+        sites={siteList}
+        onRecorded={() => setRefreshKey((k) => k + 1)}
+      />
     </div>
   );
 }

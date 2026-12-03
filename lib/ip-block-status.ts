@@ -27,6 +27,13 @@ export type BlockStatus = {
   label: string;
 };
 
+/** The few words a phone row has room for beside an address. */
+export function shortLabel(status: BlockStatus): string {
+  if (status.state === "in-force") return "In force";
+  if (status.state === "waiting") return "Awaiting read";
+  return status.label;
+}
+
 type LedgerRow = {
   ip: string;
   layer: string;
@@ -84,13 +91,13 @@ export function blockStatus(
   if (row.layer === "cloudflare") {
     if (!cloudflare) return { state: "recorded", tone: "warn", label: "Recorded only" };
     const blocked = cloudflareBlocked(cloudflare);
-    if (!blocked) return { state: "recorded", tone: "neutral", label: "Recorded · Cloudflare not read yet" };
+    if (!blocked) return { state: "recorded", tone: "neutral", label: "Not read yet" };
     if (blocked.has(ip)) return { state: "in-force", tone: "ok", label: since("At Cloudflare") };
     // Recorded after the last daily read: the read has not had a chance to see it.
     if (!cloudflare.readAt || new Date(row.created_at) > new Date(cloudflare.readAt)) {
-      return { state: "waiting", tone: "neutral", label: "Checked at the next daily read" };
+      return { state: "waiting", tone: "neutral", label: "Awaiting daily read" };
     }
-    return { state: "missing", tone: "warn", label: "Not found at Cloudflare" };
+    return { state: "missing", tone: "warn", label: "Not at Cloudflare" };
   }
 
   if (serverIps && serverIps.has(ip)) return { state: "in-force", tone: "ok", label: since("On the server") };

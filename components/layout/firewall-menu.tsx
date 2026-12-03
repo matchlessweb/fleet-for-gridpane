@@ -4,10 +4,10 @@ import { useCallback, useEffect, useId, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import Link from "next/link";
 import { usePathname } from "next/navigation";
-import { ChevronDown, ShieldCheck } from "lucide-react";
+import { ChevronDown, ShieldBan, ShieldCheck } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { Panel, TabLabel, tabClasses, claimOverlay, refocusIfLost, releaseOverlay } from "@/components/ui";
-import { ALLOW_AN_IP_EVENT, FIREWALL_SECTIONS, firewallSectionFor } from "@/components/security/firewall-sections";
+import { ALLOW_AN_IP_EVENT, BLOCK_AN_IP_EVENT, FIREWALL_SECTIONS, firewallSectionFor } from "@/components/security/firewall-sections";
 import { useFirewallCounts } from "@/components/security/use-firewall-counts";
 
 const OPEN_DELAY_MS = 120; // a pointer crossing the nav doesn't open it
@@ -133,6 +133,14 @@ export function FirewallMenu({ isActive }: { isActive: boolean }) {
     }
   };
 
+  const onBlock = (e: React.MouseEvent) => {
+    hide();
+    if (pathname === "/firewall") {
+      e.preventDefault();
+      window.dispatchEvent(new Event(BLOCK_AN_IP_EVENT));
+    }
+  };
+
   return (
     <div ref={wrapRef} className="relative flex items-center" onPointerEnter={onPointerEnter} onPointerLeave={onPointerLeave}>
       {/* A tab like its neighbors: the rail's shared underline finds it by data-tab-key. */}
@@ -218,7 +226,7 @@ export function FirewallMenu({ isActive }: { isActive: boolean }) {
                 </Link>
               );
             })}
-            <div className="mt-1 flex items-center justify-between gap-3 border-t border-border px-2.5 pb-1 pt-2">
+            <div className="mt-1 flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-border px-2.5 pb-1 pt-2">
               <Link
                 href="/firewall?allow=1"
                 role="menuitem"
@@ -228,7 +236,16 @@ export function FirewallMenu({ isActive }: { isActive: boolean }) {
                 <ShieldCheck size={14} strokeWidth={1.75} aria-hidden="true" />
                 Allow an IP
               </Link>
-              <span className="eyebrow text-faint">Esc to close</span>
+              <Link
+                href="/firewall?block=1"
+                role="menuitem"
+                onClick={onBlock}
+                className="inline-flex items-center gap-1.5 rounded-sm text-[12.5px] font-semibold text-foreground outline-none hover:underline focus-visible:underline"
+              >
+                <ShieldBan size={14} strokeWidth={1.75} aria-hidden="true" />
+                Block an IP
+              </Link>
+              <span className="ml-auto eyebrow text-faint">Esc to close</span>
             </div>
           </Panel>,
           document.body

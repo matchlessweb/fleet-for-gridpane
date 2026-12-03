@@ -323,32 +323,48 @@ if [ "$OS_TYPE" != "Darwin" ]; then
         [ -z "$UFW_WEB" ] && UFW_WEB="[]"
     fi
 
-    # Per-site nginx deny directives from GridPane's update-safe include dir.
-    NGINX_DENIES=$(
-        {
-            printf '{'
-            first=1
-            for dir in /var/www/*/nginx; do
-                [ -d "$dir" ] || continue
-                site=$(basename "$(dirname "$dir")")
-                # Keep only IP-shaped arguments. `deny all;` is a normal nginx
-                # directive scoped to a location block (protecting .ht* and the
-                # like) — it is not an IP block, and reporting it as one would
-                # misstate the site's firewall.
-                ips=$(grep -rhoE '^[[:space:]]*deny[[:space:]]+[^;]+;' "$dir" 2>/dev/null \
-                    | sed -E 's/^[[:space:]]*deny[[:space:]]+//; s/;$//' \
-                    | tr -d ' ' \
-                    | grep -E '^([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?$|^[0-9A-Fa-f:]*:[0-9A-Fa-f:.]*(/[0-9]{1,3})?$' \
-                    | sort -u \
-                    | awk 'BEGIN{printf "["} {printf "%s\"%s\"", (NR>1?",":""), $0} END{printf "]"}')
-                [ -z "$ips" ] || [ "$ips" = "[]" ] && continue
-                [ $first -eq 0 ] && printf ','
-                printf '"%s":%s' "$site" "$ips"
-                first=0
-            done
-            printf '}'
-        }
-    )
+    # nginx deny directives, read from the configuration nginx actually loads.
+    #
+    # `nginx -T` prints every file nginx loaded, each after a "# configuration
+    # file <path>:" line. Reading that instead of scanning folders means a deny in
+    # a file nginx never includes (a backup, a misnamed file) is not reported as a
+    # block. Each address is keyed by where it applies:
+    #   "<site>"  a file in /var/www/<site>/ or the site's own server block;
+    #   "*"       anywhere else (extra.d, conf.d, common): every site on the server.
+    # If nginx -T fails (a broken config), the same parser reads the update-safe
+    # include folders directly, so one bad edit does not blank the report.
+# --- nginx denies: begin
+    nginx_denies_json() {
+        # stdin: `nginx -T` output. stdout: {"<site or *>":["addr",...],...}
+        awk '
+            /^# configuration file / { f = $4; sub(/:$/, "", f); next }
+            /^[ \t]*deny[ \t]+[^;]+;/ {
+                a = $0
+                sub(/^[ \t]*deny[ \t]+/, "", a); sub(/;.*/, "", a); gsub(/[ \t]/, "", a)
+                key = "*"
+                if (f ~ /^\/var\/www\/[^\/]+\//) { split(f, p, "/"); key = p[4] }
+                else if (f ~ /^\/etc\/nginx\/sites-(enabled|available)\/[^\/]+$/) { n = split(f, p, "/"); key = p[n] }
+                print key "\t" a
+            }' \
+        | grep -E "$(printf '\t')"'(([0-9]{1,3}\.){3}[0-9]{1,3}(/[0-9]{1,2})?|[0-9A-Fa-f]*:[0-9A-Fa-f:.]*(/[0-9]{1,3})?)$' \
+        | LC_ALL=C sort -u \
+        | awk -F '\t' '
+            BEGIN { printf "{" }
+            {
+                if ($1 != prev) { printf "%s\"%s\":[", (n ? "]," : ""), $1; prev = $1; n++; c = 0 }
+                printf "%s\"%s\"", (c++ ? "," : ""), $2
+            }
+            END { printf "%s}", (n ? "]" : "") }'
+    }
+    nginx_config_dump() {
+        if nginx -T 2>/dev/null; then return 0; fi
+        for f in /var/www/*/nginx/*.conf /etc/nginx/extra.d/*.conf /etc/nginx/conf.d/*.conf; do
+            [ -f "$f" ] || continue
+            printf '# configuration file %s:\n' "$f"; cat "$f"; printf '\n'
+        done
+    }
+# --- nginx denies: end
+    NGINX_DENIES=$(nginx_config_dump | nginx_denies_json)
     [ -z "$NGINX_DENIES" ] && NGINX_DENIES="{}"
 
     # ------------------------------------------------------------------

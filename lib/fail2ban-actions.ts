@@ -35,7 +35,7 @@
  */
 
 import { fleetConfig } from "../fleet.config.ts";
-import { sanitizeComment, validateIp } from "./ip-blocking.ts";
+import { denyFilePath, sanitizeComment, validateIp } from "./ip-blocking.ts";
 
 // ── names shared with the server scripts ────────────────────────────────────
 
@@ -53,8 +53,8 @@ export const TOKEN_FILE = `/etc/fail2ban/${fleetConfig.server.prefix}-cloudflare
 
 /** The update-safe nginx includes lib/ip-blocking.ts writes deny lines into. */
 export function nginxDenyFiles(site: string | null): string[] {
-  const files = ["/etc/nginx/extra.d/ip-blocks-context.conf"];
-  if (site) files.unshift(`/var/www/${site}/nginx/ip-blocks-context.conf`);
+  const files = [denyFilePath("server", "")];
+  if (site) files.unshift(denyFilePath("site", site));
   return files;
 }
 

@@ -289,8 +289,8 @@ function run(script: string, w: World) {
   };
 }
 
-const siteNginx = `/var/www/${SITE}/nginx/ip-blocks-context.conf`;
-const serverNginx = `/etc/nginx/extra.d/ip-blocks-context.conf`;
+const siteNginx = `/var/www/${SITE}/nginx/ip-blocks-main-context.conf`;
+const serverNginx = `/etc/nginx/extra.d/ip-blocks-main-context.conf`;
 const today = new Date("2026-12-02T21:00:00Z");
 
 try {

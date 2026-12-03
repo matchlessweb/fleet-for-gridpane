@@ -4,7 +4,8 @@ import { useEffect, useMemo, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { blockStatus, normalIp, type BlockStatus } from "@/lib/ip-block-status";
 import { useCloudflareIpRules } from "@/components/security/use-cloudflare-ip-rules";
-import type { Database, Json } from "@/lib/database.types";
+import type { Database } from "@/lib/database.types";
+import { deniedFor } from "@/lib/nginx-denies";
 
 type BlockRow = Database["public"]["Tables"]["ip_blocks"]["Row"];
 
@@ -14,14 +15,6 @@ export type LedgerEntry = { row: BlockRow; status: BlockStatus };
 export const LEDGER_CHANGED = "fleet:ledger-changed";
 export function announceLedgerChange() {
   if (typeof window !== "undefined") window.dispatchEvent(new Event(LEDGER_CHANGED));
-}
-
-function nginxFor(value: Json | null | undefined, site: string | null | undefined): Set<string> {
-  const out = new Set<string>();
-  if (!site || !value || typeof value !== "object" || Array.isArray(value)) return out;
-  const list = (value as Record<string, unknown>)[site];
-  if (Array.isArray(list)) for (const a of list) if (typeof a === "string") out.add(normalIp(a));
-  return out;
 }
 
 /**
@@ -76,7 +69,7 @@ export function useBlockLedger({
         s.data
           ? {
               ufw: new Set((s.data.ufw_denied_ips ?? []).map(normalIp)),
-              nginx: nginxFor(s.data.nginx_denies, siteUrl),
+              nginx: new Set(deniedFor(s.data.nginx_denies, siteUrl).map(normalIp)),
             }
           : null,
       );

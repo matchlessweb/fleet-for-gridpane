@@ -126,7 +126,7 @@ export function Tabs({
       ref={navRef}
       aria-label={label}
       onKeyDown={onKeyDown}
-      className={cn("hide-scrollbar relative flex items-center gap-6 overflow-x-auto whitespace-nowrap", className)}
+      className={cn("hide-scrollbar scroll-row relative flex items-center gap-6 whitespace-nowrap", className)}
     >
       <TabsContext.Provider value={ctx}>{children}</TabsContext.Provider>
       <span

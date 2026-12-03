@@ -68,7 +68,7 @@ export function TickerRibbon() {
 
   return (
     <div className="shrink-0 border-b border-border bg-panel-2 pr-[var(--sbw,0px)]">
-      <div className="hide-scrollbar mx-auto flex w-full max-w-[1360px] items-center gap-6 overflow-x-auto whitespace-nowrap py-[7px] pl-[calc(1.25rem+env(safe-area-inset-left))] pr-[calc(1.25rem+env(safe-area-inset-right))] lg:pl-[calc(2rem+env(safe-area-inset-left))] lg:pr-[calc(2rem+env(safe-area-inset-right))]">
+      <div className="hide-scrollbar scroll-row mx-auto flex w-full max-w-[1360px] items-center gap-6 whitespace-nowrap py-[7px] pl-[calc(1.25rem+env(safe-area-inset-left))] pr-[calc(1.25rem+env(safe-area-inset-right))] lg:pl-[calc(2rem+env(safe-area-inset-left))] lg:pr-[calc(2rem+env(safe-area-inset-right))]">
         {/* Date stamp — the masthead eyebrow is hidden under md, so the
             ledger stamp leads the ticker on phones. The date is written
             alongside the data, in the browser: the server does not know the

@@ -305,11 +305,16 @@ export type NginxDeny = {
  * Update-safe include paths. GridPane globs these into every site (or every
  * server block) and they survive stack updates — unlike the shipped configs,
  * which are regenerated and will silently lose hand edits.
+ *
+ * The name must end in -main-context.conf: each site's server block includes
+ * /var/www/<site>/nginx/*-main-context.conf and /etc/nginx/extra.d/*main-context.conf
+ * (seen in `nginx -T` on GridPane servers, 2026-12-03). A file named plain
+ * "...-context.conf" sits beside them and is never loaded.
  */
 export function denyFilePath(scope: BlockScope, siteUrl: string, name = "ip-blocks"): string {
   return scope === "site"
-    ? `/var/www/${siteUrl}/nginx/${name}-context.conf`
-    : `/etc/nginx/extra.d/${name}-context.conf`;
+    ? `/var/www/${siteUrl}/nginx/${name}-main-context.conf`
+    : `/etc/nginx/extra.d/${name}-main-context.conf`;
 }
 
 /**

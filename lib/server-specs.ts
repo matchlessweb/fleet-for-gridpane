@@ -1,3 +1,5 @@
+import { PROVIDER_BRANDS, brandNamedIn } from "./provider-brands.ts";
+
 /**
  * Where a server's specs actually come from.
  *
@@ -148,15 +150,46 @@ const GENERIC_VENDORS = new Set([
   "to be filled by o.e.m.",
 ]);
 
+/**
+ * Makers of the board in a dedicated server. A bare-metal box reports who built the
+ * motherboard (one OVH box says "MSI"), which says nothing about who rents it out.
+ */
+const BOARD_MAKERS = [
+  "msi",
+  "micro-star",
+  "supermicro",
+  "asus",
+  "asustek",
+  "gigabyte",
+  "asrock",
+  "dell",
+  "hewlett",
+  "hpe",
+  "hp",
+  "lenovo",
+  "intel corporation",
+  "fujitsu",
+  "tyan",
+  "quanta",
+  "inspur",
+];
+
+function isBoardMaker(vendor: string): boolean {
+  const v = vendor.trim().toLowerCase();
+  return BOARD_MAKERS.some((m) => v === m || [" ", "-", ",", "."].some((sep) => v.startsWith(m + sep)));
+}
+
 export function isMeaningfulVendor(vendor: string | null | undefined): boolean {
   if (!vendor) return false;
+  if (isBoardMaker(vendor)) return false;
   return !GENERIC_VENDORS.has(vendor.trim().toLowerCase());
 }
 
 export type ResolvedProvider = {
   /** Who actually runs the metal, e.g. "Vultr" or "Hetzner". */
   label: string;
-  source: "detected" | "gridpane";
+  /** detected: the host's own vendor. named: a provider named in the server's name or region. */
+  source: "detected" | "named" | "gridpane";
   /**
    * GridPane's own name for the node, when it says something different from
    * the vendor — "PeakFreq" for its managed Vultr provisioning, "Custom" for a
@@ -180,12 +213,22 @@ export type ResolvedProvider = {
  */
 export function resolveProvider(
   gridpaneLabel: string,
-  hardware?: ServerHardware | null
+  hardware?: ServerHardware | null,
+  /** The server's own name and region, as set in GridPane: "ovh-a", "OVH Beauharnois QC". */
+  hints?: { name?: string | null; region?: string | null }
 ): ResolvedProvider {
   if (isMeaningfulVendor(hardware?.vendor)) {
     const label = hardware!.vendor!.trim();
     const differs = label.toLowerCase() !== gridpaneLabel.trim().toLowerCase();
     return { label, source: "detected", managedAs: differs ? gridpaneLabel : null };
+  }
+  // A custom VPS whose host does not name its provider: take one named in the server's
+  // region or name, never a guess. GridPane's label stays, as "via Custom".
+  if (gridpaneLabel.trim().toLowerCase() === "custom") {
+    const named = brandNamedIn(hints?.region) ?? brandNamedIn(hints?.name);
+    if (named && named !== "custom") {
+      return { label: PROVIDER_BRANDS[named].name, source: "named", managedAs: gridpaneLabel };
+    }
   }
   return { label: gridpaneLabel, source: "gridpane", managedAs: null };
 }
@@ -195,6 +238,11 @@ export function providerCaption(
   provider: ResolvedProvider,
   hardware?: ServerHardware | null
 ): string {
+  if (provider.source === "named") {
+    return `${provider.label}, named in this server's name or region in GridPane: the host does not report a provider of its own${
+      hardware?.vendor ? ` ("${hardware.vendor}" is the maker of its hardware)` : ""
+    }. Added to GridPane as a custom VPS.`;
+  }
   if (provider.source !== "detected") {
     if (!hardware) {
       return "GridPane's label. Once the fleet agent runs here, the host reports its own vendor.";

@@ -1,5 +1,6 @@
 "use client";
 
+import { ProviderIcon } from "@/components/servers/provider-icon";
 import * as React from "react";
 import Link from "next/link";
 import { getProviderName } from "@/lib/utils";
@@ -84,7 +85,7 @@ export function ServerPeek({
 
   const cores = resolveCores(server, hardware);
   const ram = resolveRam(server, hardware);
-  const provider = resolveProvider(getProviderName(server.provider_id, server.provider), hardware);
+  const provider = resolveProvider(getProviderName(server.provider_id, server.provider), hardware, { name: server.label, region: server.region_label });
   const mine = sites && sites.serverId === server.id ? sites : null;
   const rows = mine?.rows ?? null;
 
@@ -147,6 +148,7 @@ export function ServerPeek({
         </Field>
         <Field label="Provider">
           <span className="flex items-center gap-1.5" title={providerCaption(provider, hardware)}>
+            <ProviderIcon provider={provider} size={16} />
             <span className="font-mono text-[11px]">{provider.label}</span>
             {provider.managedAs && <StatusPill tone="neutral">{provider.managedAs}</StatusPill>}
           </span>

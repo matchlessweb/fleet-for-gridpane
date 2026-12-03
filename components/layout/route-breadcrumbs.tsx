@@ -89,7 +89,7 @@ export function RouteBreadcrumbs() {
   return (
     <nav
       aria-label="Breadcrumb"
-      className="hide-scrollbar mb-5 flex h-4 items-center overflow-x-auto whitespace-nowrap font-mono text-[10.5px] text-faint"
+      className="hide-scrollbar scroll-row mb-5 flex h-4 items-center whitespace-nowrap font-mono text-[10.5px] text-faint"
     >
       <Link href="/" className="transition-colors duration-150 hover:text-foreground">
         Overview

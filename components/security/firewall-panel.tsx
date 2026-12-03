@@ -13,34 +13,12 @@ import { useCloudflareRanges } from "@/components/security/use-cloudflare-ranges
 import { useCloudflareIpRules } from "@/components/security/use-cloudflare-ip-rules";
 import { LEDGER_CHANGED } from "@/components/security/use-block-ledger";
 import { blockStatus, cloudflareBlocked, normalIp } from "@/lib/ip-block-status";
-import type { Database, Json } from "@/lib/database.types";
+import type { Database } from "@/lib/database.types";
+import { readNginxDenies, SERVER_WIDE } from "@/lib/nginx-denies";
 
 type BlockRow = Database["public"]["Tables"]["ip_blocks"]["Row"];
 type AllowRow = Database["public"]["Tables"]["ip_allowlist"]["Row"];
 type FirewallState = Database["public"]["Tables"]["server_firewall_state"]["Row"];
-
-/**
- * `server_firewall_state.nginx_denies` is a jsonb column, so its generated type
- * is the whole Json union and cannot be indexed by site URL.
- *
- * The fleet agent writes it as `{ "<site url>": ["203.0.113.4", "10.0.0.0/8"] }`
- * (scripts/telemetry-agent.sh, via report_firewall_state) and every row holds
- * that shape today. Narrow it here rather than asserting the shape at each use:
- * an unexpected payload reports as no denies instead of crashing the panel, and
- * a non-string entry is dropped rather than rendered as an IP. This panel is
- * labelled as what the agent actually found on the box, so it must never invent
- * an entry — the same rule that governs the recorded-versus-applied split.
- */
-function readNginxDenies(value: Json | null | undefined): Record<string, string[]> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) return {};
-  const out: Record<string, string[]> = {};
-  for (const [site, addrs] of Object.entries(value)) {
-    if (Array.isArray(addrs)) {
-      out[site] = addrs.filter((addr): addr is string => typeof addr === "string");
-    }
-  }
-  return out;
-}
 
 /**
  * Everything the app knows about one target's firewall, rendered without a modal.
@@ -138,7 +116,7 @@ export function FirewallPanel({
       if (fwState) {
         const live = new Set<string>();
         for (const addr of fwState.ufw_denied_ips ?? []) live.add(addr.trim().toLowerCase());
-        for (const addrs of Object.values(fwState.nginx_denies ?? {})) {
+        for (const addrs of Object.values(readNginxDenies(fwState.nginx_denies))) {
           for (const addr of addrs) live.add(addr.trim().toLowerCase());
         }
         const newlyApplied = blockRows.filter(
@@ -174,11 +152,17 @@ export function FirewallPanel({
     if (!state) return [] as { ip: string; where: string }[];
     const out: { ip: string; where: string }[] = [];
     const nginxDenies = readNginxDenies(state.nginx_denies);
+    // Server-wide denies ("*") refuse the address on every site, so a site's
+    // panel lists them too, marked as coming from the whole server.
+    const serverWide = nginxDenies[SERVER_WIDE] ?? [];
     if (scope === "site") {
       for (const addr of nginxDenies[siteUrl ?? ""] ?? []) out.push({ ip: addr, where: "nginx" });
+      for (const addr of serverWide) out.push({ ip: addr, where: "nginx · whole server" });
     } else {
       for (const addr of state.ufw_denied_ips ?? []) out.push({ ip: addr, where: "ufw" });
+      for (const addr of serverWide) out.push({ ip: addr, where: "nginx · every site" });
       for (const [site, addrs] of Object.entries(nginxDenies)) {
+        if (site === SERVER_WIDE) continue;
         for (const addr of addrs) out.push({ ip: addr, where: `nginx · ${site}` });
       }
     }

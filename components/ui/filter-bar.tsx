@@ -17,6 +17,12 @@ export type FilterOption = {
   count: number | null;
 };
 
+/** One value of a facet: a second, independent row of one-tap filters (a provider, say). */
+export type FacetOption = FilterOption & {
+  /** Drawn in place of the label; the label is still its accessible name and tooltip. */
+  icon: React.ReactNode;
+};
+
 type FilterBarProps = {
   /** What is being filtered, plural: "servers". Names the controls for screen readers. */
   noun: string;
@@ -25,6 +31,11 @@ type FilterBarProps = {
   pills?: FilterOption[];
   value?: string;
   onChange?: (id: string) => void;
+  /**
+   * A second set of pills after the quick filters, independent of them: tap one to show only
+   * its rows, tap it again to show all. Icon-only, so each option's label names it.
+   */
+  facet?: { label: string; options: FacetOption[]; value: string | null; onChange: (id: string | null) => void };
   /** The rarer filters: selects and the like. They open under "More". */
   more?: React.ReactNode;
   /** How many of the rarer filters are set. Shown on the button so a hidden filter is never a surprise. */
@@ -41,7 +52,7 @@ type FilterBarProps = {
  * "More" for the rest. On phones the pills take the first line and scroll
  * sideways; search and "More" share the line under it.
  */
-export function FilterBar({ noun, search, pills, value, onChange, more, moreActive = 0, onClear, children, className }: FilterBarProps) {
+export function FilterBar({ noun, search, pills, value, onChange, facet, more, moreActive = 0, onClear, children, className }: FilterBarProps) {
   const [moreOpen, setMoreOpen] = React.useState(false);
   const anchor = React.useRef<HTMLDivElement>(null);
   // The counts as the last loaded view had them, by pill. Only their width is used while loading, so a pill is as
@@ -59,15 +70,19 @@ export function FilterBar({ noun, search, pills, value, onChange, more, moreActi
     rememberText(countsKey, countsNow);
     (window as Window & { __fleetHolds?: () => void }).__fleetHolds?.();
   }, [countsKey, countsNow]);
-  const anySet = (search?.value ?? "") !== "" || (pills != null && value != null && value !== pills[0]?.id) || moreActive > 0;
+  const anySet = (search?.value ?? "") !== "" || (pills != null && value != null && value !== pills[0]?.id) || moreActive > 0 || facet?.value != null;
 
   return (
     <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-2.5", className)} data-filter-bar={noun}>
-      {pills && pills.length > 0 && (
+      {((pills && pills.length > 0) || facet) && (
+        // From md the pills and the facet share one line. On phones the pills scroll sideways on their own line and
+        // the facet takes the line under it, so it is always in view rather than past the pills' right edge.
+        <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-2.5 max-lg:basis-full">
+        {pills && pills.length > 0 && (
         <div
           role="group"
           aria-label={`Filter ${noun}`}
-          className="hide-scrollbar flex min-w-0 items-center gap-1.5 max-lg:basis-full max-md:-mx-5 max-md:overflow-x-auto max-md:px-5 md:flex-wrap"
+          className="hide-scrollbar flex min-w-0 items-center gap-1.5 max-md:-mx-5 max-md:-my-2 max-md:basis-full max-md:scroll-row max-md:px-5 max-md:py-2 md:flex-wrap"
         >
           {pills.map((p, i) => (
             <FilterPill key={p.id} active={p.id === value} count={p.count ?? undefined} onClick={() => onChange?.(p.id)}>
@@ -88,6 +103,28 @@ export function FilterBar({ noun, search, pills, value, onChange, more, moreActi
               )}
             </FilterPill>
           ))}
+        </div>
+        )}
+        {facet && (
+          <>
+            {pills && pills.length > 0 && <span aria-hidden="true" className="mx-1 h-4 w-px shrink-0 bg-line-strong max-md:hidden" />}
+            <div role="group" aria-label={`Filter ${noun} by ${facet.label}`} className="flex shrink-0 items-center gap-1.5">
+              {facet.options.map((o) => (
+                <FilterPill
+                  key={o.id}
+                  active={o.id === facet.value}
+                  count={o.count ?? undefined}
+                  onClick={() => facet.onChange(o.id === facet.value ? null : o.id)}
+                  aria-label={o.count == null ? o.label : `${o.label}, ${o.count}`}
+                  title={o.label}
+                  className="px-1.5"
+                >
+                  {o.icon}
+                </FilterPill>
+              ))}
+            </div>
+          </>
+        )}
         </div>
       )}
       {/* One line from lg, flush right. Below that it takes the line under the pills. */}

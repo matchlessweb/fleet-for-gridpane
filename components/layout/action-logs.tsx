@@ -273,7 +273,7 @@ function LogPanel({
       </div>
 
       {logs.length > 0 && (
-        <div role="group" aria-label="Filter by kind" className="hide-scrollbar flex shrink-0 gap-1.5 px-4 py-2.5 max-sm:overflow-x-auto sm:flex-wrap">
+        <div role="group" aria-label="Filter by kind" className="hide-scrollbar flex shrink-0 gap-1.5 px-4 py-2.5 max-sm:scroll-row sm:flex-wrap">
           <FilterPill active={active === "all"} count={logs.length} onClick={() => setFilter("all")}>
             All
           </FilterPill>

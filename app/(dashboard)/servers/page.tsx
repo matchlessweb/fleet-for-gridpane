@@ -2,7 +2,10 @@
 
 import { formatRelativeTime } from "@/lib/relative-time";
 import { ServerPeek } from "@/components/servers/server-peek";
-import { effectiveCores, effectiveRamGb, type ServerHardware } from "@/lib/server-specs";
+import { effectiveCores, effectiveRamGb, resolveProvider, type ServerHardware } from "@/lib/server-specs";
+import { getProviderName } from "@/lib/utils";
+import { ProviderIcon } from "@/components/servers/provider-icon";
+import { providerGroup } from "@/lib/provider-brands";
 import { OS_UNKNOWN, formatOsVersion, osFilterKey } from "@/lib/os-version";
 import { isUnderLoad } from "@/lib/thresholds";
 import { usePersistedState } from "@/lib/use-persisted-state";
@@ -57,6 +60,7 @@ export default function ServersPage() {
   // would now match nothing. A new key retires those values quietly.
   const [filterRam, setFilterRam] = usePersistedState("servers_ram_gb", "all");
   const [filterOs, setFilterOs] = usePersistedState("servers_os", "all");
+  const [filterProvider, setFilterProvider] = usePersistedState("servers_provider", "all");
   // "agent-live" is what the old sort dropdown saved for live agents first.
   const sort = readSavedSort(savedSort, { id: "name", dir: "asc" }, { "agent-live": { id: "status", dir: "asc" } });
 
@@ -161,6 +165,9 @@ export default function ServersPage() {
 
   const coresOf = (s: Server) => effectiveCores(s, hardware[s.id]);
   const ramGbOf = (s: Server) => effectiveRamGb(s, hardware[s.id]);
+  // The same provider the row's icon shows: who runs the metal, else GridPane's name.
+  const providerOf = (s: Server) =>
+    resolveProvider(getProviderName(s.provider_id, s.provider), hardware[s.id], { name: s.label, region: s.region_label });
   const isLive = (s: Server) => liveStats[s.id]?.isReal || false;
   const isLoaded = (s: Server) => {
     const r = liveStats[s.id];
@@ -187,8 +194,21 @@ export default function ServersPage() {
   // A saved choice for a version no server runs any more would hide every row.
   const activeOsFilter = filterOs !== "all" && osCounts.has(filterOs) ? filterOs : "all";
 
-  // Everything but the quick filter, so each pill can say how many rows it would show.
-  const narrowed = servers.filter(server => {
+  // One option per provider on the fleet, with its count, like the OS list.
+  const providerCounts = new Map<string, { label: string; count: number }>();
+  servers.forEach(s => {
+    const g = providerGroup(providerOf(s));
+    const seen = providerCounts.get(g.key);
+    providerCounts.set(g.key, { label: g.label, count: (seen?.count ?? 0) + 1 });
+  });
+  const providerOptions = Array.from(providerCounts, ([key, v]) => ({ key, ...v })).sort((a, b) =>
+    a.key === "custom" ? 1 : b.key === "custom" ? -1 : a.label.localeCompare(b.label)
+  );
+  // A saved provider no server uses any more would hide every row.
+  const activeProviderFilter = filterProvider !== "all" && providerCounts.has(filterProvider) ? filterProvider : "all";
+
+  // Everything but the quick filter and the provider, so each pill can say how many rows it would show.
+  const unscoped = servers.filter(server => {
     if (searchQuery) {
       const q = searchQuery.toLowerCase();
       if (!((server.label?.toLowerCase() || "").includes(q) || (server.ip || "").includes(q))) return false;
@@ -198,6 +218,8 @@ export default function ServersPage() {
     if (activeOsFilter !== "all" && osFilterKey(server.os_version) !== activeOsFilter) return false;
     return true;
   });
+  const inProvider = (s: Server) => activeProviderFilter === "all" || providerGroup(providerOf(s)).key === activeProviderFilter;
+  const narrowed = unscoped.filter(inProvider);
   const quick: Record<string, (s: Server) => boolean> = {
     all: () => true,
     live: isLive,
@@ -206,6 +228,10 @@ export default function ServersPage() {
   };
   const activeQuick = quick[filterAgent] ? filterAgent : "all";
   const filteredServers = narrowed.filter(quick[activeQuick]);
+  // A provider's count is what tapping it would show, with every other filter as it is.
+  const providerCount = (key: string) =>
+    isLoading ? null : unscoped.filter(s => quick[activeQuick](s) && providerGroup(providerOf(s)).key === key).length;
+  const providerTile = new Map(servers.map(s => [providerGroup(providerOf(s)).key, providerOf(s)]));
   const count = (id: string) => (isLoading ? null : narrowed.filter(quick[id]).length);
   const moreActive = [filterCpu !== "all", filterRam !== "all", activeOsFilter !== "all"].filter(Boolean).length;
 
@@ -215,6 +241,7 @@ export default function ServersPage() {
     setFilterCpu("all");
     setFilterRam("all");
     setFilterOs("all");
+    setFilterProvider("all");
   };
 
   const percent = (value: number | undefined, metric: "cpu" | "memory" | "disk", where: "table" | "phone") =>
@@ -235,18 +262,25 @@ export default function ServersPage() {
       skeleton: "w-32",
       grow: true,
       sortValue: (s) => s.label,
-      cell: (s, where) => (
-        <>
-          <Link href={`/servers/${s.id}`} className="block truncate text-[13px] font-bold leading-tight transition-colors duration-150 hover:text-primary">
-            {s.label}
-          </Link>
-          {where === "table" && s.ip && (
-            <div className="mt-0.5 text-[11px] text-muted-foreground">
-              <Copyable value={s.ip} what="IP address" className="[&>button]:-my-1" />
-            </div>
-          )}
-        </>
-      ),
+      cell: (s, where) => {
+        const provider = providerOf(s);
+        return (
+          <span className="flex min-w-0 items-start gap-2.5">
+            {/* The provider's mark, named for a screen reader: the name is not in this column. */}
+            <ProviderIcon provider={provider} size={where === "table" ? 20 : 18} labelled className={where === "table" ? "mt-[1px]" : undefined} />
+            <span className="min-w-0 flex-1">
+              <Link href={`/servers/${s.id}`} className="block truncate text-[13px] font-bold leading-tight transition-colors duration-150 hover:text-primary">
+                {s.label}
+              </Link>
+              {where === "table" && s.ip && (
+                <div className="mt-0.5 text-[11px] text-muted-foreground">
+                  <Copyable value={s.ip} what="IP address" className="[&>button]:-my-1" />
+                </div>
+              )}
+            </span>
+          </span>
+        );
+      },
     },
     { id: "ip", header: "IP address", phone: "subtitle", className: "hidden", cell: (s) => <span className="font-mono">{s.ip}</span> },
     {
@@ -330,6 +364,18 @@ export default function ServersPage() {
           ]}
           value={activeQuick}
           onChange={setFilterAgent}
+          // One provider is no choice: the row appears once the fleet spans two.
+          facet={providerOptions.length < 2 ? undefined : {
+            label: "provider",
+            value: activeProviderFilter === "all" ? null : activeProviderFilter,
+            onChange: (id) => setFilterProvider(id ?? "all"),
+            options: providerOptions.map(p => ({
+              id: p.key,
+              label: p.label,
+              count: providerCount(p.key),
+              icon: <ProviderIcon provider={providerTile.get(p.key)} size={16} />,
+            })),
+          }}
           search={{ value: searchQuery, onChange: setSearchQuery, placeholder: "Search servers" }}
           moreActive={moreActive}
           onClear={clearFilters}
@@ -367,7 +413,7 @@ export default function ServersPage() {
           pageSize={25}
           sort={sort}
           onSortChange={(next) => setSavedSort(writeSavedSort(next))}
-          resetKey={`${searchQuery}|${activeQuick}|${filterCpu}|${filterRam}|${activeOsFilter}`}
+          resetKey={`${searchQuery}|${activeQuick}|${activeProviderFilter}|${filterCpu}|${filterRam}|${activeOsFilter}`}
           onView={setView}
           rowActions={(s) => <Button size="sm" onClick={() => setPeekId(s.id)}>Quick view</Button>}
           empty={

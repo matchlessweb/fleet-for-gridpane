@@ -1,5 +1,6 @@
 "use client";
 
+import { ProviderIcon } from "@/components/servers/provider-icon";
 import { Cpu, Globe, HardDrive, MapPin, MemoryStick, Server as ServerIcon, Settings, ShieldBan, ShieldCheck, Terminal, ScrollText, type LucideIcon } from "lucide-react";
 import Link from "next/link";
 import { useSearchParams } from "next/navigation";
@@ -256,7 +257,7 @@ function ServerDetail({ params }: { params: Promise<{ id: string }> }) {
 
   const cores = resolveCores(server, hardware);
   const ram = resolveRam(server, hardware);
-  const provider = resolveProvider(getProviderName(server.provider_id, server.provider), hardware);
+  const provider = resolveProvider(getProviderName(server.provider_id, server.provider), hardware, { name: server.label, region: server.region_label });
   const specsMeasured = cores.source === "measured" && ram.source === "measured";
 
   // Manual entry is offered whenever the agent hasn't measured the box — that,
@@ -283,7 +284,10 @@ function ServerDetail({ params }: { params: Promise<{ id: string }> }) {
         }
         facts={[
           server.ip && <Copyable value={server.ip} what="IP address" />,
-          provider.label,
+          <span key="provider" className="inline-flex items-center gap-1.5" title={providerCaption(provider, hardware)}>
+            <ProviderIcon provider={provider} size={16} />
+            {provider.label}
+          </span>,
           <>
             {serverSites.length}{" "}
             {serverSites.length === 1 ? "site" : "sites"}
@@ -536,6 +540,7 @@ function ServerDetail({ params }: { params: Promise<{ id: string }> }) {
 
         <div className="mt-4 flex flex-col gap-1.5">
           <div className="flex flex-wrap items-center gap-2">
+            <ProviderIcon provider={provider} size={16} />
             <span className="eyebrow text-faint">Infrastructure provider</span>
             {provider.managedAs && (
               <StatusPill tone="neutral">via {provider.managedAs}</StatusPill>

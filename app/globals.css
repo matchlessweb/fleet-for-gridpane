@@ -205,6 +205,16 @@
   }
 }
 
+/* scroll-row — a row that scrolls sideways and only sideways. overflow-x alone
+   makes overflow-y auto too, so anything a little taller than the row (a pill's
+   44px touch-hit zone) let it be dragged up and down and left it cut off. A
+   swipe that reaches either end stays in the row instead of going back a page. */
+@utility scroll-row {
+  overflow-x: auto;
+  overflow-y: hidden;
+  overscroll-behavior-x: contain;
+}
+
 @utility hide-scrollbar {
   scrollbar-width: none;
   &::-webkit-scrollbar { display: none; }

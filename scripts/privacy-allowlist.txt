@@ -106,3 +106,5 @@ in README.md: https://jonphillips.dev/posts/8g-firewall-watch-mode-gridpane
 in README.md: https://jonphillips.dev/posts/7g-firewall-exception-generator
 in README.md: https://jonphillips.dev/posts/fail2ban-cloudflare-gridpane
 in README.md: https://jonphillips.dev/posts/gridpane-opcache
+# Simple Icons, the source of the provider marks (lib/provider-brands.ts)
+simpleicons.org

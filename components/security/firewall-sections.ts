@@ -63,3 +63,6 @@ export const FIREWALL_TAB_PAGES: ReadonlySet<string> = new Set(FIREWALL_SECTIONS
 
 /** Fired when "Allow an IP" is chosen from the menu while Server firewall is already open. */
 export const ALLOW_AN_IP_EVENT = "fleet:allow-an-ip";
+
+/** Fired when "Block an IP" is chosen from the menu while Server firewall is already open. */
+export const BLOCK_AN_IP_EVENT = "fleet:block-an-ip";
