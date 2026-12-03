@@ -251,6 +251,7 @@ Every file in `supabase/migrations/` builds it (a baseline and the files after i
 | `20261202000000_site_vulns_backups.sql` | Two columns for the site pages: GridPane's WordPress vulnerability flag and the remote backup destinations attached to each site. Adds columns only; the next sync fills them. Safe to run again |
 | `20261202000100_sync_runs_live.sql` | Puts the sync record on the database's live feed, so a sync started anywhere shows on every open screen at once instead of within a minute. Changes no table or row. Safe to run again. The doctor cannot see whether it ran (nothing it reads changes); `npm run schema:dump` then `npm run schema:drift` can |
 | `20261202000200_sync_runs_unread.sql` | Two columns on the sync record: the sites a sync could not read, and whether a sync read everything or only those. The Setup page lists them and reads just those again (`npm run sync -- --unread` from a terminal). Adds columns only. Safe to run again |
+| `20261203000000_cloudflare_ip_rules.sql` | Two columns on each Cloudflare zone: its IP Access Rules (addresses and ranges only, never their notes) and when they were read, so the block ledger can say whether a Cloudflare block is really in place. The daily WAF refresh fills them. Adds columns only. Safe to run again |
 
 **By hand, on a Mac:** `scripts/apply-sql.sh` uses the Supabase CLI's own login from the macOS keychain, and its
 header says a person runs it, not an agent. Sign in first with `supabase login`. The project is the one named by
@@ -279,6 +280,8 @@ bash scripts/apply-sql.sh supabase/migrations/20261202000100_sync_runs_live.sql 
 bash scripts/apply-sql.sh supabase/migrations/20261202000100_sync_runs_live.sql
 bash scripts/apply-sql.sh supabase/migrations/20261202000200_sync_runs_unread.sql --dry-run
 bash scripts/apply-sql.sh supabase/migrations/20261202000200_sync_runs_unread.sql
+bash scripts/apply-sql.sh supabase/migrations/20261203000000_cloudflare_ip_rules.sql --dry-run
+bash scripts/apply-sql.sh supabase/migrations/20261203000000_cloudflare_ip_rules.sql
 ```
 
 A dry run ends with `✓ dry run clean: ... Nothing changed.` and a real run with `✓ applied: <file>`. Anything else

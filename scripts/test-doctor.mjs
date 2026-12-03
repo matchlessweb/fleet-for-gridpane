@@ -109,6 +109,7 @@ const LATER = [
   // Adds sync_runs to the live feed only: nothing the REST answers the doctor reads can show, so nothing is listed for it.
   { file: "20261202000100_sync_runs_live.sql" },
   { file: "20261202000200_sync_runs_unread.sql", columns: ["sync_runs.unread", "sync_runs.scope"] },
+  { file: "20261203000000_cloudflare_ip_rules.sql", columns: ["cloudflare_zones.ip_rules", "cloudflare_zones.ip_rules_read_at"] },
 ];
 // The columns the later migrations add, by table: a healthy database has them on top of the snapshot's.
 const LATER_COLUMNS = LATER.flatMap((m) => m.columns || []).map((c) => c.split("."));
@@ -415,7 +416,7 @@ async function checks() {
 
   section("A migration after the baseline that was not applied (it adds no table, so the table list cannot show it):");
   ok("the migrations the test knows are the ones in the repository", readdirSync(join(REPO, "supabase/migrations")).filter((f) => !/_baseline\.sql$/.test(f)).sort().join(","), LATER.map((m) => m.file).join(","));
-  has("healthy: what each one adds is there, named", good.line("database.migrations"), "ok: What the 9 migrations after the baseline add is there: a row in app_settings, the function session_is_strong, the function account_has_authenticator, the column sites.nginx_caching_ttl, the column sites.object_caching, the column sites.object_cache_pro, the table sync_runs, the table cloudflare_waf_refreshes, the column sites.wp_vulns_found, the column sites.backup_destinations, the column sync_runs.unread, the column sync_runs.scope.");
+  has("healthy: what each one adds is there, named", good.line("database.migrations"), "ok: What the 10 migrations after the baseline add is there: a row in app_settings, the function session_is_strong, the function account_has_authenticator, the column sites.nginx_caching_ttl, the column sites.object_caching, the column sites.object_cache_pro, the table sync_runs, the table cloudflare_waf_refreshes, the column sites.wp_vulns_found, the column sites.backup_destinations, the column sync_runs.unread, the column sync_runs.scope, the column cloudflare_zones.ip_rules, the column cloudflare_zones.ip_rules_read_at.");
   ok("the authenticator rule's function missing: problems, exit 1", noAppRule.end, "doctor=problems/1");
   has("only that file is named: the function it merely changes is not held against it", noAppRule.line("database.migrations"), "fail: A migration has not been applied to the database: 20261122000000_authenticator_rule.sql (the function account_has_authenticator is not there).");
   has("and the command to apply it", noAppRule.line("database.migrations"), "Next: bash scripts/apply-sql.sh supabase/migrations/20261122000000_authenticator_rule.sql --dry-run   then the same without --dry-run.");
