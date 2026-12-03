@@ -78,11 +78,14 @@ export function FilterBar({ noun, search, pills, value, onChange, facet, more, m
         // From md the pills and the facet share one line. On phones the pills scroll sideways on their own line and
         // the facet takes the line under it, so it is always in view rather than past the pills' right edge.
         <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-2.5 max-lg:basis-full">
+        {/* On phones the row runs edge to edge: -mx-5 pulls it into the page's 20px gutters and the basis adds those
+            40px back, so the pills scroll under the screen's edge instead of stopping 20px short of it, while px-5
+            keeps the first and last pill in line with the page. */}
         {pills && pills.length > 0 && (
         <div
           role="group"
           aria-label={`Filter ${noun}`}
-          className="hide-scrollbar flex min-w-0 items-center gap-1.5 max-md:-mx-5 max-md:-my-2 max-md:basis-full max-md:scroll-row max-md:px-5 max-md:py-2 md:flex-wrap"
+          className="hide-scrollbar flex min-w-0 items-center gap-1.5 max-md:-mx-5 max-md:-my-2 max-md:basis-[calc(100%+2.5rem)] max-md:scroll-row max-md:px-5 max-md:py-2 md:flex-wrap"
         >
           {pills.map((p, i) => (
             <FilterPill key={p.id} active={p.id === value} count={p.count ?? undefined} onClick={() => onChange?.(p.id)}>
