@@ -7,6 +7,8 @@ import { Button } from "./button";
 import { FilterPill } from "./filter-pill";
 import { SearchInput } from "./input";
 import { PopoverSheet } from "./popover-sheet";
+import { rememberText, useRememberedText } from "./remembered-shape";
+import { usePathname } from "next/navigation";
 
 export type FilterOption = {
   id: string;
@@ -42,6 +44,21 @@ type FilterBarProps = {
 export function FilterBar({ noun, search, pills, value, onChange, more, moreActive = 0, onClear, children, className }: FilterBarProps) {
   const [moreOpen, setMoreOpen] = React.useState(false);
   const anchor = React.useRef<HTMLDivElement>(null);
+  // The counts as the last loaded view had them, by pill. Only their width is used while loading, so a pill is as
+  // wide loading as loaded and the pills after it do not move. On a full load the server draws a guess, and the
+  // boot script in app/layout.tsx sets each placeholder to the remembered width before paint (data-count-hold).
+  const holdKey = `${usePathname() ?? ""}:${noun}`;
+  const countsKey = `fleet:counts:${holdKey}`;
+  const rememberedCounts = useRememberedText(countsKey);
+  const lastCounts = React.useMemo<Record<string, number>>(() => {
+    try { return JSON.parse(rememberedCounts ?? "{}") ?? {}; } catch { return {}; }
+  }, [rememberedCounts]);
+  const countsNow = pills && pills.every((p) => p.count !== null) ? JSON.stringify(Object.fromEntries(pills.map((p) => [p.id, p.count]))) : null;
+  React.useEffect(() => {
+    if (!countsNow) return;
+    rememberText(countsKey, countsNow);
+    (window as Window & { __fleetHolds?: () => void }).__fleetHolds?.();
+  }, [countsKey, countsNow]);
   const anySet = (search?.value ?? "") !== "" || (pills != null && value != null && value !== pills[0]?.id) || moreActive > 0;
 
   return (
@@ -52,10 +69,23 @@ export function FilterBar({ noun, search, pills, value, onChange, more, moreActi
           aria-label={`Filter ${noun}`}
           className="hide-scrollbar flex min-w-0 items-center gap-1.5 max-lg:basis-full max-md:-mx-5 max-md:overflow-x-auto max-md:px-5 md:flex-wrap"
         >
-          {pills.map((p) => (
+          {pills.map((p, i) => (
             <FilterPill key={p.id} active={p.id === value} count={p.count ?? undefined} onClick={() => onChange?.(p.id)}>
               {p.label}
-              {p.count === null && <span aria-hidden="true" className="inline-block h-[9px] w-[1.6ch] animate-pulse rounded-sm bg-current opacity-20" />}
+              {/* The placeholder is as wide as the count, in the count's own type (one digit is 1ch in a monospace
+                  face): the last count this pill showed, or a guess the first time this browser ever sees the page
+                  (two digits for "All", one for the rest). */}
+              {p.count === null && (
+                <span
+                  aria-hidden="true"
+                  data-count-hold={`${holdKey}:${p.id}`}
+                  className="relative inline-flex items-center overflow-hidden font-mono text-[10.5px]"
+                  style={{ width: `${typeof lastCounts[p.id] === "number" ? String(lastCounts[p.id]).length : i === 0 ? 2 : 1}ch` }}
+                >
+                  <span className="invisible">0</span>
+                  <span className="absolute inset-x-0 top-1/2 h-[9px] -translate-y-1/2 animate-pulse rounded-sm bg-current opacity-20" />
+                </span>
+              )}
             </FilterPill>
           ))}
         </div>

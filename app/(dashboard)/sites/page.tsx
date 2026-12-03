@@ -38,12 +38,15 @@ type Site = Database["public"]["Tables"]["sites"]["Row"] & {
   servers: { label: string | null; ip: string | null } | null;
   // Operator-recorded, not read from GridPane — see supabase/migrations/20261120000000_baseline.sql.
   site_staging_state?: { is_active: boolean } | null;
+  // GridPane's vulnerability flag: a column added after the baseline
+  // (supabase/migrations/20261202000000_site_vulns_backups.sql), so not in the generated types.
+  wp_vulns_found?: boolean | null;
 };
 type Server = Database["public"]["Tables"]["servers"]["Row"];
 // The PHP overrides the bulk form can set. A field left alone is absent.
 type BulkPhp = Partial<Pick<Site, "memory_limit" | "max_execution_time" | "php_version" | "pm" | "pm_max_children" | "pm_max_requests" | "pm_start_servers" | "pm_process_idle_timeout">>;
 
-const QUICK = ["all", "production", "active-staging", "errors"];
+const QUICK = ["all", "production", "active-staging", "errors", "vulnerabilities"];
 
 export default function SitesPage() {
   // The bulk bar is drawn into document.body, which only the browser has.
@@ -199,6 +202,8 @@ export default function SitesPage() {
       ...site,
       url: `staging.${site.url}`,
       built_at: site.staging_site_built_at || null,
+      // GridPane's scan flag belongs to the live site; nothing reports it for staging.
+      wp_vulns_found: null,
       id: stagingRowId(site.id) // an id no real site can have; the site page reads it back
     });
 
@@ -209,6 +214,7 @@ export default function SitesPage() {
       production: result.filter(site => site.url && !site.url.startsWith("staging.")),
       "active-staging": staging,
       errors: all.filter(site => site.is_wsod),
+      vulnerabilities: all.filter(site => site.wp_vulns_found === true),
     } as Record<string, Site[]>;
   }, [searchQuery, phpFilter, serverFilter, liveSites]);
   const filteredSites = rowsByQuick[envFilter];
@@ -299,8 +305,18 @@ export default function SitesPage() {
       header: "Status",
       phone: "trailing",
       skeleton: "w-14",
-      sortValue: (site) => (site.is_wsod ? 0 : 1),
-      cell: (site) => <StatusPill tone={site.is_wsod ? "danger" : "ok"}>{site.is_wsod ? "Error" : "Active"}</StatusPill>,
+      sortValue: (site) => (site.is_wsod ? 0 : site.wp_vulns_found ? 1 : 2),
+      cell: (site, where) => (
+        // gap-0.5: two pills and a 4px gap made flagged rows 1.5-2px taller than every other row.
+        <span className={cn("flex flex-col gap-0.5", where === "phone" ? "items-end" : "items-start")}>
+          <StatusPill tone={site.is_wsod ? "danger" : "ok"}>{site.is_wsod ? "Error" : "Active"}</StatusPill>
+          {site.wp_vulns_found === true && (
+            // On a phone the full word took the domain's room; "Vulns" is no wider than "Active",
+            // and the filter above names it in full.
+            <StatusPill tone="warn">{where === "phone" ? "Vulns" : "Vulnerabilities"}</StatusPill>
+          )}
+        </span>
+      ),
     },
   ];
 
@@ -322,6 +338,7 @@ export default function SitesPage() {
           { id: "production", label: "Production", count: count("production") },
           { id: "active-staging", label: "Active staging", count: count("active-staging") },
           { id: "errors", label: "Errors", count: count("errors") },
+          { id: "vulnerabilities", label: "Vulnerabilities", count: count("vulnerabilities") },
         ]}
         value={envFilter}
         onChange={setEnvFilter}

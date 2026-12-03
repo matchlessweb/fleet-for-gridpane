@@ -31,6 +31,11 @@ import {
   type ZoneRef,
 } from "@/lib/fail2ban";
 import { fail2BanRow, serverHref, siteHref, type F2bLoaded } from "@/lib/detail-tabs";
+import { ManageAnyAddress, ManageBanButton, RepeatPill, useBanHistory, useSiteRepeatBans, type BanContext } from "@/components/security/fail2ban-ip-actions";
+import { useBlockLedger, type LedgerEntry } from "@/components/security/use-block-ledger";
+import { normalIp } from "@/lib/ip-block-status";
+import { LAYER_LABELS, type Layer } from "@/lib/ip-blocking";
+import { REPEAT_DAYS } from "@/lib/fail2ban-actions";
 
 /* ------------------------------------------------------------------ */
 /* Data                                                               */
@@ -134,6 +139,25 @@ function useLogLines(serverId: number, site: string, reportedAt: string) {
   return lines;
 }
 
+/**
+ * Every jail on the server that holds each address at the last report: the
+ * sites' own and the server's (GridPane's, sshd). One address is often in two
+ * at once, a site's jail and GridPane's, from the same log line.
+ */
+function jailsByIp(server: ServerF2bRow | null, sites: readonly SiteF2bRow[]): Map<string, string[]> {
+  const map = new Map<string, string[]>();
+  const add = (ip: string, jail: string) => map.set(ip, [...(map.get(ip) ?? []), jail]);
+  for (const s of sites) for (const b of s.bans) add(b.ip, b.jail);
+  for (const j of server?.server_jails ?? []) for (const b of j.bans ?? []) add(b.ip, b.jail);
+  return map;
+}
+
+/** The context the Manage button needs for one site's bans. */
+function siteContext(row: SiteF2bRow, status: SiteStatus, siteId: number | undefined): Omit<BanContext, "heldIn"> {
+  const day = row.jails.find((j) => j.kind === "x" && j.running);
+  return { serverId: row.server_id, site: row.site, siteId, zone: status.zone, dayJail: day?.name ?? null };
+}
+
 /* ------------------------------------------------------------------ */
 /* Server view                                                        */
 /* ------------------------------------------------------------------ */
@@ -192,6 +216,7 @@ function ServerBody({
 }) {
   const { server, sites, zones } = data;
   const summary = useMemo(() => serverSummary(sites, server, zones, now), [sites, server, zones, now]);
+  const held = useMemo(() => jailsByIp(server, sites), [server, sites]);
 
   if (!server) {
     return (
@@ -282,7 +307,7 @@ function ServerBody({
                 </button>
                 {isOpen && (
                   <div id={id} className="pb-5 pt-1">
-                    <SiteDetail row={row} status={status} now={now} siteId={siteIds[row.site.toLowerCase()]} />
+                    <SiteDetail row={row} status={status} now={now} siteId={siteIds[row.site.toLowerCase()]} held={held} />
                   </div>
                 )}
               </li>
@@ -316,7 +341,7 @@ function ServerBody({
         ) : (
           <ul className="flex flex-col">
             {gp.map((j) => (
-              <ServerJailRow key={j.name} jail={j} now={now} stale={stale} />
+              <ServerJailRow key={j.name} jail={j} now={now} stale={stale} serverId={server.server_id} held={held} />
             ))}
           </ul>
         )}
@@ -339,7 +364,19 @@ function ServerBody({
   );
 }
 
-function ServerJailRow({ jail, now, stale }: { jail: F2bServerJail; now: Date; stale: boolean }) {
+function ServerJailRow({
+  jail,
+  now,
+  stale,
+  serverId,
+  held,
+}: {
+  jail: F2bServerJail;
+  now: Date;
+  stale: boolean;
+  serverId: number;
+  held: Map<string, string[]>;
+}) {
   const accountWide = jail.actions.includes("gpcloudflare");
   return (
     <li className="flex flex-col gap-1.5 border-b border-border py-2.5">
@@ -354,7 +391,9 @@ function ServerJailRow({ jail, now, stale }: { jail: F2bServerJail; now: Date; s
           )}
         </span>
       </div>
-      {!stale && jail.bans.length > 0 && <BanList bans={jail.bans} now={now} />}
+      {!stale && jail.bans.length > 0 && (
+        <BanList bans={jail.bans} now={now} held={held} ctx={{ serverId, site: null, zone: null, dayJail: null }} />
+      )}
     </li>
   );
 }
@@ -367,7 +406,18 @@ function ServerJailRow({ jail, now, stale }: { jail: F2bServerJail; now: Date; s
  * SiteFail2BanSection — one site's status on that site's own page: every
  * check, the three jails, who is blocked right now, and the newest log lines.
  */
-export function SiteFail2BanSection({ data, serverId, host }: { data: F2bLoaded; serverId: number | undefined; host: string }) {
+export function SiteFail2BanSection({
+  data,
+  serverId,
+  host,
+  siteId,
+}: {
+  data: F2bLoaded;
+  serverId: number | undefined;
+  host: string;
+  /** This site's row in Fleet, for the block ledger. */
+  siteId?: number;
+}) {
   const now = useNow();
 
   const body = (() => {
@@ -386,7 +436,7 @@ export function SiteFail2BanSection({ data, serverId, host }: { data: F2bLoaded;
     return (
       <>
         <StatusLine status={status} />
-        {row && <SiteDetail row={row} status={status} now={now} />}
+        {row && <SiteDetail row={row} status={status} now={now} siteId={siteId} held={jailsByIp(data.server, data.sites)} openLink={false} />}
       </>
     );
   })();
@@ -428,14 +478,25 @@ function SiteDetail({
   status,
   now,
   siteId,
+  held,
+  openLink = true,
 }: {
   row: SiteF2bRow;
   status: SiteStatus;
   now: Date;
   siteId?: number;
+  /** Every jail on the server holding each address. */
+  held: Map<string, string[]>;
+  /** The "Open this site" link: off on the site's own page. */
+  openLink?: boolean;
 }) {
   const stale = status.key === "not-reported";
   const lines = useLogLines(row.server_id, row.site, row.reported_at);
+  const ctx = siteContext(row, status, siteId);
+  const repeats = useSiteRepeatBans(row.server_id, row.site, row.reported_at);
+  const ledger = useBlockLedger({ serverId: row.server_id, siteId, siteUrl: row.site });
+  /** Fleet's permanent blocks, one row per address. */
+  const standing = useMemo(() => [...ledger.byIp.entries()], [ledger.byIp]);
 
   return (
     <div data-f2b-detail className="flex flex-col gap-6">
@@ -510,8 +571,87 @@ function SiteDetail({
         ) : row.bans.length === 0 ? (
           <Note>{"Nobody is blocked by this site's jails at the last\u00a0report."}</Note>
         ) : (
-          <BanList bans={row.bans} now={now} />
+          <BanList bans={row.bans} now={now} held={held} ctx={ctx} standing={ledger.byIp} />
         )}
+      </Group>
+
+      {/* Repeat offenders: the ban log, not the current report. */}
+      <Group title="Banned more than once" meta={`last ${REPEAT_DAYS} days`}>
+        {repeats === null ? (
+          <Skeleton className="h-11 w-full" />
+        ) : repeats.length === 0 ? (
+          <Note>{tie(`No address was banned twice by this site's jails in the last ${REPEAT_DAYS} days.`)}</Note>
+        ) : (
+          <ul data-f2b-repeats className="flex flex-col">
+            {repeats.map(({ ip, history }) => (
+              <li key={ip} className="flex flex-wrap items-center gap-x-3 gap-y-1.5 border-b border-border py-2">
+                <Copyable value={ip} what="IP address" className="max-w-full shrink-0 text-[12.5px] font-semibold">
+                  {/* A long IPv6 address wraps on a narrow phone rather than losing its end. */}
+                  <span className="whitespace-normal [overflow-wrap:anywhere]">{ip}</span>
+                </Copyable>
+                <span className="font-mono text-[10.5px] text-muted-foreground">
+                  {`${history.bans} bans${history.last ? `, last ${clock(history.last, now)}` : ""}`}
+                </span>
+                {/* The count is the line itself: no badge repeating it. */}
+                <StandingPill entries={ledger.byIp.get(normalIp(ip))} />
+                <span className="ml-auto">
+                  <ManageBanButton ip={ip} ctx={{ ...ctx, heldIn: held.get(ip) ?? [] }} initialMode="permanent" />
+                </span>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Group>
+
+      {/* Fleet's own permanent blocks: what "Record in the ledger" saved, and whether it is in place. */}
+      <Group
+        title="Blocked for good"
+        meta={ledger.entries === null ? undefined : plural(standing.length, "address", "addresses")}
+      >
+        {ledger.entries === null ? (
+          <Skeleton className="h-11 w-full" />
+        ) : standing.length === 0 ? (
+          <Note>{tie("Nothing recorded for this site or its server. Block permanently, then Record in the ledger, and the address is listed here with whether it is in place.")}</Note>
+        ) : (
+          <>
+            <ul data-f2b-standing-list className="flex flex-col">
+              {standing.map(([ip, entries]) => (
+                <li key={ip} className="flex flex-col gap-1.5 border-b border-border py-2.5">
+                  <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+                    <Copyable value={entries[0].row.ip} what="IP address" className="max-w-full shrink-0 text-[12.5px] font-semibold">
+                      <span className="whitespace-normal [overflow-wrap:anywhere]">{entries[0].row.ip}</span>
+                    </Copyable>
+                    <span className="font-mono text-[10.5px] text-muted-foreground">
+                      {`recorded ${new Date(entries[entries.length - 1].row.created_at).toLocaleDateString("en-US", { month: "short", day: "numeric" })}`}
+                    </span>
+                    <span className="ml-auto">
+                      <ManageBanButton ip={entries[0].row.ip} ctx={{ ...ctx, heldIn: held.get(entries[0].row.ip) ?? [] }} />
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-x-4 gap-y-1.5">
+                    {entries.map(({ row: r, status }) => (
+                      <span key={r.id} className="inline-flex max-w-full flex-wrap items-center gap-1.5 text-[11.5px] text-muted-foreground">
+                        {LAYER_LABELS[r.layer as Layer] ?? r.layer}
+                        <StatusPill tone={status.tone} className="max-w-full whitespace-normal">{status.label}</StatusPill>
+                      </span>
+                    ))}
+                  </div>
+                  {entries.find((e) => e.row.reason)?.row.reason && (
+                    <span className="text-[11.5px] text-muted-foreground [overflow-wrap:anywhere]">{entries.find((e) => e.row.reason)?.row.reason}</span>
+                  )}
+                </li>
+              ))}
+            </ul>
+            <Note>
+              {tie("Cloudflare is read once a day, UFW and nginx every few minutes. The same list is in the Firewall section of the Overview tab, and every site's on the Firewall page.")}
+            </Note>
+          </>
+        )}
+      </Group>
+
+      {/* Any address: a ban that has ended has no row above to click. */}
+      <Group title="Any address" meta="type one in">
+        <ManageAnyAddress ctx={ctx} held={held} />
       </Group>
 
       {/* Log */}
@@ -546,7 +686,7 @@ function SiteDetail({
         )}
       </Group>
 
-      {siteId !== undefined && (
+      {openLink && siteId !== undefined && (
         <Link
           href={siteHref(siteId, "fail2ban")}
           className="eyebrow self-start py-2 text-foreground underline decoration-primary decoration-[1.5px] underline-offset-[3px] hover:decoration-2"
@@ -558,19 +698,41 @@ function SiteDetail({
   );
 }
 
-function BanList({ bans, now }: { bans: F2bBan[]; now: Date }) {
+function BanList({
+  bans,
+  now,
+  held,
+  ctx,
+  standing,
+}: {
+  bans: F2bBan[];
+  now: Date;
+  held: Map<string, string[]>;
+  ctx: Omit<BanContext, "heldIn">;
+  /** Fleet's permanent blocks by address, when the list belongs to a site. */
+  standing?: Map<string, LedgerEntry[]>;
+}) {
+  const history = useBanHistory(bans.map((b) => b.ip));
   return (
     <ul data-f2b-bans className="flex flex-col">
       {bans.map((b) => {
         const kind = kindOfJail(b.jail);
         const ends = banEnds(b);
         return (
-          <li key={`${b.jail}-${b.ip}`} className="flex flex-wrap items-baseline gap-x-3 gap-y-1 border-b border-border py-2.5">
-            <Copyable value={b.ip} what="IP address" className="text-[12.5px] font-semibold">
-              {b.ip}
-            </Copyable>
-            <span className="font-mono text-[10.5px] text-muted-foreground">{kind ? `${KIND_META[kind].label.toLowerCase()} jail` : b.jail}</span>
-            <span className="ml-auto text-right text-[11.5px] text-muted-foreground">
+          <li key={`${b.jail}-${b.ip}`} className="flex flex-col gap-1.5 border-b border-border py-2.5">
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1.5">
+              <Copyable value={b.ip} what="IP address" className="max-w-full shrink-0 text-[12.5px] font-semibold">
+                {/* A long IPv6 address wraps on a narrow phone rather than losing its end. */}
+                <span className="whitespace-normal [overflow-wrap:anywhere]">{b.ip}</span>
+              </Copyable>
+              <span className="font-mono text-[10.5px] text-muted-foreground">{kind ? `${KIND_META[kind].label.toLowerCase()} jail` : b.jail}</span>
+              <RepeatPill history={history?.get(b.ip)} />
+              <StandingPill entries={standing?.get(normalIp(b.ip))} />
+              <span className="ml-auto">
+                <ManageBanButton ip={b.ip} ctx={{ ...ctx, heldIn: held.get(b.ip) ?? [b.jail] }} />
+              </span>
+            </div>
+            <span className="text-[11.5px] text-muted-foreground">
               {b.at ? `since ${clock(b.at, now)}` : "start time not reported"}
               {" · "}
               {ends.iso ? `ends ${untilText(ends.iso, now)}` : "end time not reported"}
@@ -593,6 +755,13 @@ const CHECK_WORD: Record<CheckState, string> = {
   na: "does not apply",
 };
 
+/** "Blocked for good" beside an address Fleet's ledger holds: green once a read-back finds it. */
+function StandingPill({ entries }: { entries?: LedgerEntry[] }) {
+  if (!entries || entries.length === 0) return null;
+  const inForce = entries.some((e) => e.status.state === "in-force");
+  return <StatusPill tone={inForce ? "ok" : "warn"}>{inForce ? "Blocked for good" : "Block recorded"}</StatusPill>;
+}
+
 function CheckIcon({ state }: { state: CheckState }) {
   const Icon = state === "pass" ? Check : state === "fail" ? X : state === "waiting" ? Clock : Minus;
   return (
@@ -611,12 +780,18 @@ function CheckIcon({ state }: { state: CheckState }) {
   );
 }
 
+/**
+ * A jail's four counters, as Fail2Ban reports them (Currently/Total failed, Currently/Total banned). "Now" is
+ * this moment: strikes still inside the jail's counting window, addresses banned right now. The others count
+ * from when Fail2Ban last started on the server, and include bans that have since ended or been lifted.
+ */
 function Counters({ j }: { j: { failed_now: number | null; failed_total: number | null; banned_now: number | null; banned_total: number | null } }) {
   const n = (v: number | null) => (v === null ? "?" : String(v));
+  const strikes = j.failed_now === 1 ? "strike" : "strikes";
   return (
     <span className="flex flex-wrap gap-x-4 gap-y-0.5">
-      <span className="whitespace-nowrap">{`failed ${n(j.failed_now)} now, ${n(j.failed_total)} total`}</span>
-      <span className="whitespace-nowrap">{`blocked ${n(j.banned_now)} now, ${n(j.banned_total)} total`}</span>
+      <span className="whitespace-nowrap">{`${n(j.failed_now)} ${strikes} now, ${n(j.failed_total)} since Fail2Ban started`}</span>
+      <span className="whitespace-nowrap">{`${n(j.banned_now)} blocked now, ${n(j.banned_total)} since Fail2Ban started`}</span>
     </span>
   );
 }

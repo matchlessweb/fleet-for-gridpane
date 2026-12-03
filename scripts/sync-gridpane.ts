@@ -3,8 +3,9 @@ import * as dotenv from 'dotenv';
 import { resolve } from 'path';
 import { scheduleField } from "../lib/backup-schedules.ts";
 import { cachingColumns, cachingFromRecord } from "../lib/site-caching.ts";
+import { backupDestinationsFromRecord, vulnsFromRecord } from "../lib/site-vulns-backups.ts";
 import { listTotal, planRetirement, refusal, retireServers, type RetireDb } from "../lib/server-retire.ts";
-import { ago, closeSyncRun, finishedStatus, openSyncRun, touchSyncRun, type SyncDb, type SyncProgress } from "../lib/sync-runs.ts";
+import { ago, closeSyncRun, finishedStatus, latestSyncRun, openSyncRun, readUnread, touchSyncRun, type SyncDb, type SyncProgress, type UnreadSite } from "../lib/sync-runs.ts";
 
 // Load .env.local mapped environment variables
 dotenv.config({ path: resolve(process.cwd(), '.env.local') });
@@ -67,6 +68,13 @@ async function respectRateLimit(res: Response, label: string) {
 class RateLimitedError extends Error {}
 class SyncWriteError extends Error {}
 class SyncBusyError extends Error {}
+
+/**
+ * `npm run sync -- --unread`: read again only the sites the last sync could not (its record's `unread` list),
+ * without the server and site lists: about 11 seconds a site. Nothing is removed in this mode: it sees only a few
+ * sites, which is no proof that anything else is gone.
+ */
+const ONLY_UNREAD = process.argv.includes("--unread");
 
 // The sync's record (public.sync_runs), which the app's top bar, its setup page and
 // npm run sync:status read. Null when it could not be started (no table yet).
@@ -162,8 +170,22 @@ async function syncGridPane() {
   console.log("Initializing Fleet -> GridPane Sync");
   console.log("=========================================");
 
+  // --unread: the sites the newest finished sync could not read. Nothing to do when there are none.
+  let unreadTargets: UnreadSite[] = [];
+  if (ONLY_UNREAD) {
+    const { run: last, error: lastErr } = await latestSyncRun(runs);
+    if (lastErr) throw new Error(`The last sync's record could not be read: ${lastErr}`);
+    if (last?.status === "running") throw new SyncBusyError("A sync is running now. Read the unread sites again once it ends: npm run sync:status -- --watch");
+    unreadTargets = readUnread(last?.unread);
+    if (unreadTargets.length === 0) {
+      console.log(last ? "The last sync read every site it could, or its record has no list of unread sites. Nothing to read again." : "No sync has been recorded yet. Run npm run sync.");
+      return;
+    }
+    console.log(`Reading again the ${unreadTargets.length} site(s) the last sync could not: ${unreadTargets.map((u) => u.url).join(", ")}`);
+  }
+
   // One sync at a time, whether it was started here, by cron or in the app.
-  const opened = await openSyncRun(runs, { source: "cli" });
+  const opened = await openSyncRun(runs, { source: "cli", scope: ONLY_UNREAD ? "unread" : undefined });
   if (opened.ok) {
     runId = opened.run.id;
   } else if (opened.busy) {
@@ -179,6 +201,11 @@ async function syncGridPane() {
   // What the sync would not remove: each is said where it happens, and counted in the sync's record.
   let refusals = 0;
 
+  type SiteRec = GridPaneRecord & { url: string; server?: { id?: number } | null; site_customizer?: { is_php_slowlog?: unknown; php_slowlog_timeout?: unknown; php_slowlog_trace_depth?: unknown } | null };
+  let rawSites: SiteRec[] = unreadTargets.map((u) => ({ id: u.id, url: u.url }) as SiteRec);
+
+  // Steps 1-3 read the server and site lists. A re-read of the unread sites skips them.
+  if (!ONLY_UNREAD) {
   // 1. Sync Servers
   const rawServers = await fetchAllPages("server");
   console.log(`\nParsing and pushing ${rawServers.length} Servers into Supabase...`);
@@ -250,7 +277,7 @@ async function syncGridPane() {
   });
 
   // 3. Sync Sites
-  const rawSites = await fetchAllPages<GridPaneRecord & { url: string; server?: { id?: number } | null; site_customizer?: { is_php_slowlog?: unknown; php_slowlog_timeout?: unknown; php_slowlog_trace_depth?: unknown } | null }>("site");
+  rawSites = await fetchAllPages<SiteRec>("site");
   console.log(`\nParsing and pushing ${rawSites.length} Sites into Supabase...`);
   
   if (rawSites.length > 0) {
@@ -261,6 +288,7 @@ async function syncGridPane() {
       user_id: site.user_id,
       system_user_id: site.system_user_id,
       is_wsod: site.is_wsod,
+      wp_vulns_found: vulnsFromRecord(site),
       is_sso: site.is_sso,
       is_ssl: site.is_ssl,
       ssl_status: site.ssl_status,
@@ -377,24 +405,23 @@ async function syncGridPane() {
     }
   }
 
+  } // end of steps 1-3
+
   // 4. Sync Backup Schedules natively bound directly to Site objects
   if (rawSites.length > 0) {
     const mappedBackups: Record<string, unknown>[] = [];
-    let detailFailures = 0;
     await report({ phase: "details", sites_total: rawSites.length, sites_done: 0 });
     const estMinutes = Math.ceil((rawSites.length * ENDPOINT_BUDGET_MS) / 60000);
     console.log(`\nReading backup schedules + PHP config from ${rawSites.length} site endpoints.`);
     console.log(`GridPane allows 12 requests/min on this route, so this paces at one per ${ENDPOINT_BUDGET_MS / 1000}s — roughly ${estMinutes} minute(s).`);
 
-    for (const [index, site] of rawSites.entries()) {
-      if (index > 0 && index % 10 === 0) {
-        await report({ sites_done: index, sites_read: index - detailFailures, schedules: mappedBackups.length, errors: detailFailures + refusals });
-      }
-      // Pace just under the 12/min endpoint budget. A short fixed delay (1.5s,
-      // ~40/min) is over triple the cap: the run would 429 after ~12 sites and
-      // every remaining site would silently fail.
-      await sleep(ENDPOINT_BUDGET_MS);
+    // Every site GridPane did not answer with its record, with why. A site read on the retry pass leaves it.
+    const unread = new Map<number, { site: UnreadSite; why: string }>();
 
+    // One site's record: its backup schedules into mappedBackups, its settings into its row.
+    // true when it was read; otherwise it is in `unread`.
+    const readOne = async (site: SiteRec): Promise<boolean> => {
+      const key = Number(site.id);
       try {
         const siteUrl = `${API_BASE}/site/${site.id}`;
         const siteRes = await fetch(siteUrl, {
@@ -405,21 +432,17 @@ async function syncGridPane() {
         });
 
         if (!siteRes.ok) {
-          detailFailures++;
+          unread.set(key, { site: { id: key, url: site.url }, why: `HTTP ${siteRes.status}` });
           console.warn(`[!] Site ${site.id} (${site.url}): HTTP ${siteRes.status}`);
           if (siteRes.status === 429) {
             // Don't burn the rest of the fleet against a closed window — wait it out.
             console.log(`   [rate limit] cooling ${WINDOW_RESET_MS / 1000}s before continuing...`);
             await sleep(WINDOW_RESET_MS);
           }
-          continue; // Skip this node rather than recording a false absence.
+          return false; // Skip this node rather than recording a false absence.
         }
 
         await respectRateLimit(siteRes, `site/${site.id}`);
-
-        if ((index + 1) % 10 === 0) {
-          console.log(`   ...${index + 1}/${rawSites.length} sites read`);
-        }
 
         const siteJson = await siteRes.json();
         const singleSite = siteJson.data || siteJson;
@@ -444,7 +467,9 @@ async function syncGridPane() {
 
         // The caching settings, from the same record. Only alongside real PHP values: a
         // reply in another shape must not write "no page cache" over a site that has one.
-        if (Object.keys(cfg).length > 0) Object.assign(cfg, cachingColumns(cachingFromRecord(singleSite)));
+        if (Object.keys(cfg).length > 0) Object.assign(cfg, cachingColumns(cachingFromRecord(singleSite)), { backup_destinations: backupDestinationsFromRecord(singleSite) });
+        // The vulnerability flag comes from the site list in a whole sync; a re-read takes it from the record.
+        if (ONLY_UNREAD && Object.keys(cfg).length > 0) cfg.wp_vulns_found = vulnsFromRecord(singleSite);
 
         if (Object.keys(cfg).length > 0) {
           const { error: cfgErr } = await supabase.from('sites').update(cfg).eq('id', site.id);
@@ -467,13 +492,45 @@ async function syncGridPane() {
             });
           });
         }
+        unread.delete(key);
+        return true;
       } catch (err) {
-        detailFailures++;
+        unread.set(key, { site: { id: key, url: site.url }, why: err instanceof Error ? err.message : String(err) });
         console.error(`[!] Execution error on site ${site.id}:`, err);
         // Safe continuation avoiding false-state overwrites. Counted as a site not
         // read, so the ghost prune below is skipped for this run.
+        return false;
+      }
+    };
+
+    for (const [index, site] of rawSites.entries()) {
+      if (index > 0 && index % 10 === 0) {
+        await report({ sites_done: index, sites_read: index - unread.size, schedules: mappedBackups.length, errors: unread.size + refusals, unread: [...unread.values()].map((u) => u.site) });
+      }
+      // Pace just under the 12/min endpoint budget. A short fixed delay (1.5s,
+      // ~40/min) is over triple the cap: the run would 429 after ~12 sites and
+      // every remaining site would silently fail.
+      await sleep(ENDPOINT_BUDGET_MS);
+      await readOne(site);
+      if ((index + 1) % 10 === 0) {
+        console.log(`   ...${index + 1}/${rawSites.length} sites read`);
       }
     }
+
+    // One more try for each site GridPane did not answer, after a full window: most are refusals (429) from a
+    // limit that counts every call twice, and a minute later they read. Only sites refused twice are left unread.
+    if (unread.size > 0) {
+      const again = [...unread.values()].map((u) => u.site);
+      console.log(`\nTrying the ${again.length} unread site(s) once more after ${WINDOW_RESET_MS / 1000}s: ${again.map((u) => u.url).join(", ")}`);
+      await report({ sites_done: rawSites.length, sites_read: rawSites.length - unread.size, schedules: mappedBackups.length, errors: unread.size + refusals, unread: again, message: `Trying ${again.length} unread site(s) once more.` });
+      await sleep(WINDOW_RESET_MS);
+      for (const u of again) {
+        await sleep(ENDPOINT_BUDGET_MS);
+        if (await readOne({ id: u.id, url: u.url } as SiteRec)) console.log(`   read on the second try: ${u.url}`);
+      }
+    }
+    const detailFailures = unread.size;
+    const unreadList = [...unread.values()].map((u) => u.site);
 
     if (mappedBackups.length > 0) {
       console.log(`\nParsing and pushing ${mappedBackups.length} Backup Schedules into Supabase...`);
@@ -486,12 +543,14 @@ async function syncGridPane() {
         // ("more than 50 schedules") could pass on a partially rate-limited run —
         // schedules belonging to the sites we failed to read would look like ghosts
         // and be deleted. Absence of evidence is not evidence of absence.
-        if (detailFailures === 0) {
+        if (detailFailures === 0 && !ONLY_UNREAD) {
           const liveIds = mappedBackups.map(b => b.id);
           console.log("Pruning schedules that no longer exist upstream...");
           const { error: delErr } = await supabase.from('backup_schedules').delete().not('id', 'in', `(${liveIds.join(',')})`);
           if (delErr) console.error("Error pruning stale schedules:", delErr);
           else console.log("Stale schedule records removed.");
+        } else if (ONLY_UNREAD) {
+          console.log("Nothing removed: a re-read sees only these sites, which is no proof that any other schedule is gone.");
         } else {
           console.log(`Skipping ghost prune — ${detailFailures} site(s) could not be read, so the schedule list is incomplete.`);
         }
@@ -502,11 +561,11 @@ async function syncGridPane() {
     const status = finishedStatus({ sitesTotal: rawSites.length, sitesRead, errors: refusals });
     await finish(status, {
       sites_total: rawSites.length, sites_done: rawSites.length, sites_read: sitesRead,
-      schedules: mappedBackups.length, errors: detailFailures + refusals,
-      message: status === "complete" ? `Read all ${rawSites.length} sites.` : `Read ${sitesRead} of ${rawSites.length} sites${detailFailures ? `; ${detailFailures} not read` : ""}${refusals ? `; ${refusals} error(s)` : ""}.`,
+      schedules: mappedBackups.length, errors: detailFailures + refusals, unread: unreadList,
+      message: status === "complete" ? `Read all ${rawSites.length} sites${ONLY_UNREAD ? " again" : ""}.` : `Read ${sitesRead} of ${rawSites.length} sites${ONLY_UNREAD ? " again" : ""}${detailFailures ? `; ${detailFailures} not read` : ""}${refusals ? `; ${refusals} error(s)` : ""}.`,
     });
     if (detailFailures > 0) {
-      console.log(`\nSync finished, except ${detailFailures} site(s) that could not be read (the [!] lines above). What was read is saved. Run it again in a few minutes to read the rest.`);
+      console.log(`\nSync finished, except ${detailFailures} site(s) that could not be read: ${unreadList.map((u) => u.url).join(", ")}. What was read is saved. In a few minutes, read just those again with: npm run sync -- --unread`);
       process.exitCode = 2;
       return;
     }

@@ -23,7 +23,9 @@ type SyncRunState = {
 const SyncRunContext = createContext<SyncRunState | null>(null);
 
 // Every few seconds while a sync runs, so the count in the top bar moves; once a
-// minute otherwise, so a sync started elsewhere shows up without a reload.
+// minute otherwise. The live feed below makes a change show at once; these reads
+// are what still works if the feed drops or the database does not send it yet
+// (supabase/migrations/20261202000100_sync_runs_live.sql).
 const RUNNING_EVERY_MS = 4_000;
 const IDLE_EVERY_MS = 60_000;
 
@@ -94,13 +96,20 @@ export function SyncRunProvider({ children }: { children: React.ReactNode }) {
     const onChanged = () => void loop();
     document.addEventListener("visibilitychange", onVisible);
     window.addEventListener(SYNC_RUN_CHANGED, onChanged);
+    // Any change to the record (a sync started anywhere, moved or ended): read it now. The
+    // read, not the event's row, decides what shows, so there is one path and the newest row wins.
+    const channel = supabase
+      .channel("sync-runs-live")
+      .on("postgres_changes", { event: "*", schema: "public", table: "sync_runs" }, () => void loop())
+      .subscribe();
     return () => {
       stopped = true;
+      void supabase.removeChannel(channel);
       document.removeEventListener("visibilitychange", onVisible);
       window.removeEventListener(SYNC_RUN_CHANGED, onChanged);
       if (timer.current) clearTimeout(timer.current);
     };
-  }, [read]);
+  }, [read, supabase]);
   const refresh = useCallback(() => refreshRef.current(), []);
 
   const value = useMemo<SyncRunState>(

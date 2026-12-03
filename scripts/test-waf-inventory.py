@@ -373,6 +373,15 @@ class FakeCloudflare:
         if what == "rulesets/phases/http_ratelimit/entrypoint":
             if not zone.get("ratelimit"): return none
             return 200, {"success": True, "result": {"rules": [{"id": "rl%d" % i} for i in range(zone["ratelimit"])]}}
+        if what == "firewall/access_rules/rules":
+            # A zone marked ipr="refuse" answers as a token without that permission would.
+            if zone.get("ipr") == "refuse":
+                return 403, {"success": False, "errors": [{"code": 10000, "message": "Authentication error"}]}
+            q = dict(x.split("=") for x in u.query.split("&")) if u.query else {}
+            per, page = int(q.get("per_page", "20")), int(q.get("page", "1"))
+            rules = zone.get("ipr") or []
+            return 200, {"success": True, "result": rules[(page - 1) * per: page * per],
+                         "result_info": {"page": page, "per_page": per, "total_count": len(rules)}}
         if what == "dns_records":
             # A page at a time, with the count Cloudflare sends alongside
             # (a zone marked dns_count=False leaves the count out).
@@ -386,6 +395,7 @@ class FakeCloudflare:
         return 404, {"success": False, "errors": [{"code": 7003}]}
 
 
+PERM_NOTE = "Acme permanent block 2026-12-03: owner@example.org asked"   # a note that must never reach a file
 PLANTED = "Zx9" + "q7Lm2" * 8        # 43 characters: the shape of a key that must never reach a report
 
 def made_up_zones(canon):
@@ -404,7 +414,13 @@ def made_up_zones(canon):
     f = five(w)
     zones = {
         # all five rules, in order, behind a proxied front door
-        "alpha.example": zone("alpha.example", f, proxied("alpha.example", "203.0.113.50")),
+        "alpha.example": zone("alpha.example", f, proxied("alpha.example", "203.0.113.50"), ipr=[
+            {"id": "a1", "mode": "block", "notes": PERM_NOTE, "scope": {"type": "zone"},
+             "configuration": {"target": "ip", "value": "198.51.100.7"}},
+            {"id": "a2", "mode": "block", "notes": "Acme Fail2Ban mw-alpha-1a2b-s", "scope": {"type": "zone"},
+             "configuration": {"target": "ip6", "value": "2001:db8::7"}},
+            {"id": "a3", "mode": "challenge", "notes": "", "scope": {"type": "account"},
+             "configuration": {"target": "country", "value": "T1"}}]),
         # the same rules with 2 and 3 the other way round
         "beta.example": zone("beta.example", [f[0], f[1], f[3], f[2], f[4]], proxied("beta.example", "203.0.113.51")),
         # an extra clause, and in it a value shaped like a key
@@ -433,7 +449,7 @@ def made_up_zones(canon):
                                ("mail.theta.example", "CNAME", False, "mail.example.org")], ratelimit=2),
         # every clause right, but the block rule after the challenges; and paused
         "iota.example": zone("iota.example", [f[0], f[2], f[3], f[4], f[1]],
-                             proxied("iota.example", "203.0.113.54"), paused=True),
+                             proxied("iota.example", "203.0.113.54"), paused=True, ipr="refuse"),
     }
     return zones
 
@@ -495,7 +511,8 @@ def part_a():
         h = home("a-main")
         write(os.path.join(h, ".config", "fleet", "tokens", "cloudflare-all-read.token"), token + "\n", 0o600)
         out = os.path.join(T, "run-main"); open(CURL_LOG, "w").close()
-        r = run([REAL["python3"], GEN, "--out", out, "--standard", std], h, {"WAF_API_BASE": fake.base})
+        # A made-up brand: the notes the fake API holds start with it.
+        r = run([REAL["python3"], GEN, "--out", out, "--standard", std], h, {"WAF_API_BASE": fake.base, "FLEET_PREFIX": "acme"})
         report_text = read(os.path.join(out, "report.json"))
         try: report = json.loads(report_text)
         except ValueError: report = {}
@@ -504,7 +521,7 @@ def part_a():
               sorted(report) == sorted(EXPECT) and sum(1 for p, _ in fake.seen if "/zones?" in p) == 3,
               "%d zones, %d list requests" % (len(report), sum(1 for p, _ in fake.seen if "/zones?" in p)))
         check("every request carried the token (%d requests)" % len(fake.seen),
-              len(fake.seen) == 3 + 9 * 3 and all(ok for _, ok in fake.seen), "%d requests, %d with the token" % (len(fake.seen), sum(ok for _, ok in fake.seen)))
+              len(fake.seen) == 3 + 9 * 4 and all(ok for _, ok in fake.seen), "%d requests, %d with the token" % (len(fake.seen), sum(ok for _, ok in fake.seen)))
         curl_calls = read(CURL_LOG)
         check("the token is in no argument curl was started with (%d starts)" % curl_calls.count("--end--"),
               curl_calls.count("--end--") == len(fake.seen) and token not in curl_calls and "@-" in curl_calls)
@@ -553,6 +570,22 @@ def part_a():
               and t.get("reach", {}).get("proxied_names") == ["theta.example"])
         check("no address reaches the report (%d bytes read)" % len(report_text),
               len(report_text) > 5000 and not re.search(r"\b\d{1,3}(\.\d{1,3}){3}\b", report_text))
+        ipr_text = read(os.path.join(out, "ip-rules.json")) if os.path.exists(os.path.join(out, "ip-rules.json")) else ""
+        try: ipr = json.loads(ipr_text)
+        except ValueError: ipr = {}
+        izones = ipr.get("zones", {})
+        check("ip-rules.json: every zone, the time read, and each zone's id",
+              sorted(izones) == sorted(EXPECT) and re.fullmatch(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ", ipr.get("read_at", "") or "") is not None
+              and all(izones[n]["zone_id"] == report[n]["zone_id"] for n in izones if n in report), ipr_text[:160])
+        check("ip-rules.json: addresses and ranges only, with mode, scope and who made each (the brand from FLEET_PREFIX)",
+              izones.get("alpha.example", {}).get("ip_rules") == [
+                  {"ip": "198.51.100.7", "mode": "block", "kind": "permanent", "scope": "zone"},
+                  {"ip": "2001:db8::7", "mode": "block", "kind": "fail2ban", "scope": "zone"}]
+              and izones.get("beta.example", {}).get("ip_rules") == [], json.dumps(izones.get("alpha.example")))
+        check("ip-rules.json: a zone whose rules the token may not read is unknown (null), and the run still finished",
+              "iota.example" in izones and izones["iota.example"]["ip_rules"] is None and r.returncode == 0)
+        check("no note reaches any file the run wrote", "owner@example.org" not in ipr_text + report_text and "asked" not in ipr_text
+              and "notes" not in ipr_text)
         check("without a page template no page is written", not os.path.exists(os.path.join(out, "index.html")))
 
         # the app's own validation, as the ingest runs it
@@ -576,7 +609,7 @@ def part_a():
         fake.first = {"/zones/%s/rulesets/phases/http_request_firewall_custom" % theta: [(502, b"<html>bad gateway</html>")]}
         r = run([REAL["python3"], GEN, "--out", out3, "--standard", std], h, {"WAF_API_BASE": fake.base})
         check("a bad gateway answered once is asked again, and the report is the same file byte for byte",
-              r.returncode == 0 and read(os.path.join(out3, "report.json")) == report_text and len(fake.seen) == 3 + 9 * 3 + 1,
+              r.returncode == 0 and read(os.path.join(out3, "report.json")) == report_text and len(fake.seen) == 3 + 9 * 4 + 1,
               "exit %d, %d requests" % (r.returncode, len(fake.seen)))
 
         # --- the wrong token, and the wrong address --------------------------------
@@ -1061,7 +1094,7 @@ def part_d():
         check("the job finishes: the inventory in this repository, then the ingest's checks",
               r.returncode == 0 and "WAF refresh finished" in r.stdout and "dry run: nothing written." in r.stdout
               and "validation  passed: 9 zones" in r.stdout, "exit %d: %s" % (r.returncode, (r.stdout + r.stderr).strip()[-200:]))
-        check("it ran the inventory in this repository, against the fake API (%d requests)" % len(fake.seen), len(fake.seen) == 30 and all(ok for _, ok in fake.seen))
+        check("it ran the inventory in this repository, against the fake API (%d requests)" % len(fake.seen), len(fake.seen) == 39 and all(ok for _, ok in fake.seen))
         check("the report is in today's run folder under ~/.local/state/fleet (9 zones)", n == 9, rep)
         check("the run folder is for its owner only", os.path.isdir(os.path.dirname(os.path.dirname(rep)))
               and stat.S_IMODE(os.stat(os.path.dirname(os.path.dirname(rep))).st_mode) == 0o700)

@@ -112,12 +112,19 @@ export function Masthead() {
   type SyncSummary = { recovered: number; audited: number; scanned: number; pruned: number; errorCount: number; subrequests?: number };
   type SyncPause = { cursor: number | null; subrequests?: number; interval?: number; stats: { recovered: number; pruned: number; errors: number; audited: number; total: number } };
 
-  const handleSyncRemote = useCallback(async () => {
+  // Called as a click handler, from the palette, or by the "trigger_global_sync" event. That event may carry
+  // { only: [site ids] }: read again only those (the sites the last sync could not read), with no server or
+  // site list and nothing removed.
+  const handleSyncRemote = useCallback(async (trigger?: unknown) => {
+    const asked = trigger instanceof CustomEvent ? (trigger.detail as { only?: unknown } | null)?.only : undefined;
+    const only = Array.isArray(asked) ? asked.filter((n): n is number => typeof n === "number" && Number.isInteger(n) && n > 0) : null;
+    if (only && only.length === 0) return;
+    const again = !!only;
     await runGenericTask(
       1,
-      ["Establishing secured streaming connection to GridPane Edge API..."],
+      [again ? `Reading again the ${only!.length} site(s) the last sync could not...` : "Establishing secured streaming connection to GridPane Edge API..."],
       async (log, updateProgress) => {
-        log(`Starting sequential streaming site crawler...`);
+        log(again ? `Reading ${only!.length} site(s) again, one about every 11 seconds...` : `Starting sequential streaming site crawler...`);
 
         // A Worker invocation can only spend so many Cloudflare subrequests, so
         // a full sync runs as a series of passes: the route hands back the id of
@@ -167,7 +174,7 @@ export function Masthead() {
             res = await fetch("/api/backups/sync-remote", {
                method: "POST",
                headers: { "Content-Type": "application/json" },
-               body: JSON.stringify({ cursor, stats, interval, runId })
+               body: JSON.stringify({ cursor, stats, interval, runId, ...(only ? { only } : {}) })
             });
           } catch {
             drops++;
@@ -308,7 +315,11 @@ export function Masthead() {
           const clean = errorCount === 0 && unread === 0;
           await supabase.from("system_logs").insert({
             level: clean ? "success" : "warning",
-            message: clean
+            message: again
+              ? clean
+                ? `[Remote Backup Synchronization] Read again: all ${scanned} site(s) the last sync could not read are read, ${recovered} schedules indexed.`
+                : `[Remote Backup Synchronization] Read again with gaps: ${audited} of ${scanned} site(s) read, ${unread} still unread, ${errorCount} error(s).`
+              : clean
               ? `[Remote Backup Synchronization] Sync complete. Indexed ${recovered} GridPane schedules across all ${scanned} sites and removed ${pruned} orphaned entries.`
               : `[Remote Backup Synchronization] Sync finished with gaps: ${audited} of ${scanned} sites read, ${recovered} schedules indexed, ${unread} site(s) unread, ${errorCount} error(s), ${pruned} orphaned entries removed.`,
             site_url: "Edge Sync Controller"

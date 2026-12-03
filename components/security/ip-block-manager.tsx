@@ -4,6 +4,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Check, Copy, Loader2, ShieldBan, Trash2 } from "lucide-react";
 import { toast } from "sonner";
 import { createClient } from "@/lib/supabase/client";
+import { announceLedgerChange } from "@/components/security/use-block-ledger";
 import { Button, Callout, CodeBlock, Copyable, Input, Modal, Segmented, StatusPill, useCopy } from "@/components/ui";
 import {
   buildCloudflareInstructions,
@@ -17,6 +18,8 @@ import {
   type BlockScope,
   type Layer,
 } from "@/lib/ip-blocking";
+import { actionAddress, buildPermanentBlock, buildUnblock } from "@/lib/fail2ban-actions";
+import type { ZoneRef } from "@/lib/fail2ban";
 import type { Database } from "@/lib/database.types";
 
 type BlockRow = Database["public"]["Tables"]["ip_blocks"]["Row"];
@@ -36,6 +39,7 @@ export function IpBlockManager({
   serverLabel,
   siteUrl,
   isProxied = false,
+  zone = null,
 }: {
   open: boolean;
   onClose: () => void;
@@ -45,6 +49,12 @@ export function IpBlockManager({
   serverLabel?: string;
   siteUrl?: string;
   isProxied?: boolean;
+  /**
+   * The zone this site's Fail2Ban jails ban in, when known. The server's own
+   * Cloudflare token covers it, so a Cloudflare block becomes a command to
+   * paste on the server instead of steps in the dashboard.
+   */
+  zone?: ZoneRef | null;
 }) {
   const [ip, setIp] = useState("");
   const [reason, setReason] = useState("");
@@ -121,6 +131,24 @@ export function IpBlockManager({
     comment: reason,
   });
   const cloudflare = buildCloudflareInstructions(address);
+  // A single address on a site whose zone the server can reach: a server command.
+  // A range, or a zone Fleet cannot place, stays a dashboard action.
+  const cfCommand = (() => {
+    if (scope !== "site" || !zone || !siteUrl || !address) return null;
+    const single = actionAddress(address);
+    if (!single.ok) return null;
+    try {
+      return buildPermanentBlock({
+        ip: single.ip,
+        layers: ["cloudflare"],
+        zone: { id: zone.zone_id, name: zone.name },
+        reason,
+        today: new Date(),
+      }).script;
+    } catch {
+      return null;
+    }
+  })();
 
   const { state: stepsState, copy: copySteps } = useCopy(cloudflare.steps.join("\n"));
 
@@ -150,6 +178,7 @@ export function IpBlockManager({
       setReason("");
       setJustRemoved(null);
       toast.success(`Recorded ${address} — run the command above to apply it.`);
+      announceLedgerChange();
     }
     setSaving(false);
   };
@@ -168,6 +197,7 @@ export function IpBlockManager({
       setRows((prev) => prev.map((r) => (r.id === row.id ? { ...r, removed_at: stamp } : r)));
       setJustRemoved({ ...row, removed_at: stamp });
       toast.success(`${row.ip} marked removed — run the un-block command below.`);
+      announceLedgerChange();
     }
     setRemovingId(null);
   };
@@ -240,7 +270,7 @@ export function IpBlockManager({
         <div className="flex flex-col gap-3 border-t border-border pt-5">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <span className="rulehead pb-0 border-b-0!">Layer</span>
-            <StatusPill tone="ok">Recommended: {LAYER_LABELS[recommendation.layer]}</StatusPill>
+            <StatusPill className="max-w-full whitespace-normal" tone="ok">Recommended: {LAYER_LABELS[recommendation.layer]}</StatusPill>
           </div>
           <p className="text-pretty text-[12.5px] leading-relaxed text-muted-foreground">
             {recommendation.why}
@@ -289,6 +319,14 @@ export function IpBlockManager({
             copyLabel="Copy with commands"
             footnote="An update-safe include — GridPane stack updates will not overwrite it. Copy writes the whole file (every address still in the ledger), then runs nginx -t && gp ngx reload."
           />
+        ) : cfCommand ? (
+          <CodeBlock
+            label="paste on the server"
+            kind="command"
+            code={cfCommand}
+            copyLabel="Copy commands"
+            footnote={`Uses the server's own Cloudflare token for ${zone?.name}, from its root-only file; the token never leaves the server. Fail2Ban never removes this rule: its note marks it permanent. It ends with one RESULT line.`}
+          />
         ) : (
           <div className="flex flex-col gap-2">
             <div className="flex flex-wrap items-center justify-between gap-2">
@@ -310,8 +348,10 @@ export function IpBlockManager({
               ))}
             </ol>
             <p className="text-pretty text-[11.5px] leading-relaxed text-faint">
-              {cloudflare.note} No API token is used here — this stays a
-              dashboard action on purpose.
+              {cloudflare.note}{" "}
+              {scope === "site"
+                ? "A range, or a site whose Cloudflare zone Fleet cannot place, is blocked in the dashboard."
+                : "A server reaches several zones, so a server-wide block is made in the dashboard, one zone at a time."}
             </p>
           </div>
         )}
@@ -334,7 +374,7 @@ export function IpBlockManager({
         <div className="flex flex-col gap-3 border-t border-border pt-5">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <span className="rulehead pb-0 border-b-0!">Ledger</span>
-            <StatusPill tone="neutral">Recorded here — not read from the server</StatusPill>
+            <StatusPill className="max-w-full whitespace-normal" tone="neutral">Recorded here — not read from the server</StatusPill>
           </div>
           <p className="text-pretty text-[12px] leading-relaxed text-muted-foreground">
             A record of what was generated on this screen. It does not confirm
@@ -418,9 +458,9 @@ export function IpBlockManager({
               lift it.
             </p>
             <CodeBlock
-              label={unblockLabel(justRemoved, scope, siteUrl)}
-              kind={justRemoved.layer === "cloudflare" ? "dashboard" : "command"}
-              code={unblockCode(justRemoved, scope, siteUrl)}
+              label={unblockLabel(justRemoved, scope, siteUrl, zone)}
+              kind={justRemoved.layer === "cloudflare" && !cloudflareUnblock(justRemoved, scope, zone) ? "dashboard" : "command"}
+              code={unblockCode(justRemoved, scope, siteUrl, zone)}
             />
           </div>
         )}
@@ -437,18 +477,30 @@ export function IpBlockManager({
 
 /* ------------------------------------------------------------------ */
 
-function unblockCode(row: BlockRow, scope: BlockScope, siteUrl?: string): string {
+/** The server command that lifts one Cloudflare block, when the server can reach the zone. */
+function cloudflareUnblock(row: BlockRow, scope: BlockScope, zone: ZoneRef | null): string | null {
+  if (row.layer !== "cloudflare" || scope !== "site" || !zone) return null;
+  const single = actionAddress(row.ip);
+  if (!single.ok) return null;
+  try {
+    return buildUnblock({ ip: single.ip, zone: { id: zone.zone_id, name: zone.name }, parts: ["cloudflare"] }).script;
+  } catch {
+    return null;
+  }
+}
+
+function unblockCode(row: BlockRow, scope: BlockScope, siteUrl: string | undefined, zone: ZoneRef | null): string {
   if (row.layer === "ufw") return buildUfwCommands({ ip: row.ip }).remove;
   if (row.layer === "nginx") {
     return buildNginxDeny({ ip: row.ip, siteUrl: siteUrl ?? "", scope }).removeScript;
   }
-  return buildCloudflareInstructions(row.ip).removal;
+  return cloudflareUnblock(row, scope, zone) ?? buildCloudflareInstructions(row.ip).removal;
 }
 
-function unblockLabel(row: BlockRow, scope: BlockScope, siteUrl?: string): string {
+function unblockLabel(row: BlockRow, scope: BlockScope, siteUrl: string | undefined, zone: ZoneRef | null): string {
   if (row.layer === "nginx") return denyFilePath(scope, siteUrl ?? "");
   if (row.layer === "ufw") return "run over SSH";
-  return "Cloudflare dashboard";
+  return cloudflareUnblock(row, scope, zone) ? "paste on the server" : "Cloudflare dashboard";
 }
 
 function formatStamp(iso: string): string {

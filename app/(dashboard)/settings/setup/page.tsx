@@ -3,6 +3,7 @@
 import { PageHeader } from "@/components/ui";
 import { SettingsTabs } from "@/components/settings/settings-tabs";
 import { SyncSection } from "@/components/setup/sync-section";
+import { FleetFolderSection } from "@/components/setup/fleet-folder";
 import { AccessSection, AgentsSection, PatchstackSection, SsoSetupSection, WafSection, useSetupState } from "@/components/setup/feature-sections";
 
 /**
@@ -19,10 +20,11 @@ export default function SetupPage() {
         <SettingsTabs />
         <p className="max-w-[65ch] text-[13px] leading-relaxed text-pretty text-muted-foreground">
           What Fleet has read from GridPane, and what else is set{" "}up. A part that is not says what it needs and where
-          the steps are in SETUP.md. The commands are for you to run in your copy of Fleet: apart from the Start button for the first sync, this page changes{" "}nothing.
+          the steps are in SETUP.md. The commands are for you to run in your copy of Fleet (say where it is just below, and each one starts by going there): apart from the Start button for the first sync, this page changes{" "}nothing.
         </p>
       </div>
 
+      <FleetFolderSection />
       <SyncSection />
       <AgentsSection />
       <AccessSection state={state} />

@@ -4,7 +4,8 @@ import Link from "next/link";
 import { useEffect, useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 import { tie } from "@/lib/utils";
-import { CodeBlock, Led, PanelHeader, StatusPill } from "@/components/ui";
+import { Led, PanelHeader, StatusPill } from "@/components/ui";
+import { FleetCommand } from "@/components/setup/fleet-folder";
 import { useServerCount } from "@/components/setup/sync-section";
 
 /** /api/setup/state: yes or no for each optional part, never a value. */
@@ -97,7 +98,7 @@ export function AgentsSection() {
         {known && !all && (
           <>
             <p>{tie("Each server needs the agent first, then its own token. The order matters: SETUP.md, step 8, proves it on one server first. These two only look, and change nothing:")}</p>
-            <CodeBlock kind="command" label="Look at each server's agent" code={"bash scripts/fix-telemetry-crontabs.sh\nbash scripts/provision-agent-tokens.sh"} />
+            <FleetCommand label="Look at each server's agent" code={"bash scripts/fix-telemetry-crontabs.sh\nbash scripts/provision-agent-tokens.sh"} />
           </>
         )}
       </Requirement>
@@ -148,7 +149,7 @@ export function SsoSetupSection({ state, error }: { state: SetupState | null; er
         {s && s.schema !== true && (
           <>
             <p>{tie("A person applies it, not an agent: it is tried first, then applied. SETUP.md, step 11c.")}</p>
-            <CodeBlock kind="command" label="Apply the database part" code={"bash scripts/apply-sql.sh sso_schema.sql --dry-run\nbash scripts/apply-sql.sh sso_schema.sql"} />
+            <FleetCommand label="Apply the database part" code={"bash scripts/apply-sql.sh sso_schema.sql --dry-run\nbash scripts/apply-sql.sh sso_schema.sql"} />
           </>
         )}
       </Requirement>
@@ -159,13 +160,13 @@ export function SsoSetupSection({ state, error }: { state: SetupState | null; er
         {s && !s.onList && (
           <>
             <p>{tie(s.allowList ? "The allow-list is set, and your account is not on it." : "No account is on the allow-list yet.")} The line below has your own account id in it.</p>
-            {keysLine && <CodeBlock kind="command" label="Make keys and allow-list" code={keysLine} />}
+            {keysLine && <FleetCommand label="Make keys and allow-list" code={keysLine} />}
           </>
         )}
       </Requirement>
       <Requirement mark="unknown" title="The small service on each server">
         <p>{tie("Not something the app can see. This audits every server and changes nothing. To install, run it again with --apply and the label of the one server you choose, as SETUP.md, step 11c, shows.")}</p>
-        <CodeBlock kind="command" label="Audit every server" code="bash scripts/install-fleet-sso-agent.sh" />
+        <FleetCommand label="Audit every server" code="bash scripts/install-fleet-sso-agent.sh" />
       </Requirement>
       {done && (
         <li className="py-3 text-[12px] text-muted-foreground">

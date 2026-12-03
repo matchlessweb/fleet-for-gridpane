@@ -10,6 +10,9 @@ import { classifyWebLock } from "@/lib/web-lock";
 import { tied } from "@/lib/utils";
 import { WebLockDetail } from "@/components/security/web-lock";
 import { useCloudflareRanges } from "@/components/security/use-cloudflare-ranges";
+import { useCloudflareIpRules } from "@/components/security/use-cloudflare-ip-rules";
+import { LEDGER_CHANGED } from "@/components/security/use-block-ledger";
+import { blockStatus, cloudflareBlocked, normalIp } from "@/lib/ip-block-status";
 import type { Database, Json } from "@/lib/database.types";
 
 type BlockRow = Database["public"]["Tables"]["ip_blocks"]["Row"];
@@ -72,6 +75,13 @@ export function FirewallPanel({
   const [allows, setAllows] = useState<AllowRow[]>([]);
   const [state, setState] = useState<FirewallState | null>(null);
   const [loading, setLoading] = useState(true);
+  // A Manage window elsewhere on the page recorded or closed a block: read again.
+  const [ledgerTick, setLedgerTick] = useState(0);
+  useEffect(() => {
+    const bump = () => setLedgerTick((n) => n + 1);
+    window.addEventListener(LEDGER_CHANGED, bump);
+    return () => window.removeEventListener(LEDGER_CHANGED, bump);
+  }, []);
 
   useEffect(() => {
     let cancelled = false;
@@ -157,7 +167,7 @@ export function FirewallPanel({
     return () => {
       cancelled = true;
     };
-  }, [supabase, scope, serverId, siteId, refreshKey]);
+  }, [supabase, scope, serverId, siteId, refreshKey, ledgerTick]);
 
   /** Everything the agent reports as genuinely blocked for this target. */
   const onServer = useMemo(() => {
@@ -179,11 +189,44 @@ export function FirewallPanel({
     () => new Set(blocks.map((b) => b.ip.trim().toLowerCase())),
     [blocks]
   );
-  const onServerIps = useMemo(
-    () => new Set(onServer.map((entry) => entry.ip.trim().toLowerCase())),
-    [onServer]
-  );
   const unrecorded = onServer.filter((entry) => !recordedIps.has(entry.ip.trim().toLowerCase()));
+
+  /** What the agent reports per layer, so a UFW row is never confirmed by an nginx deny. */
+  const liveByLayer = useMemo(() => {
+    const ufw = new Set<string>();
+    const nginx = new Set<string>();
+    for (const e of onServer) (e.where === "ufw" ? ufw : nginx).add(normalIp(e.ip));
+    return { ufw, nginx };
+  }, [onServer]);
+
+  // Cloudflare rows are confirmed by the daily read of the site's zone.
+  const hasCloudflareRows = blocks.some((b) => b.layer === "cloudflare");
+  const cfRules = useCloudflareIpRules(hasCloudflareRows);
+  const { readFor } = cfRules;
+  const cfRead = useMemo(() => (scope === "site" ? readFor(siteUrl) : null), [readFor, scope, siteUrl]);
+  const statusOf = (row: BlockRow) =>
+    blockStatus(row, {
+      serverIps: state ? (row.layer === "ufw" ? liveByLayer.ufw : liveByLayer.nginx) : null,
+      cloudflare: row.layer === "cloudflare" ? cfRead : null,
+    });
+
+  // Stamp applied_at on a Cloudflare row the first time the daily read finds it,
+  // the same rule the agent's read-back already follows for UFW and nginx.
+  useEffect(() => {
+    const cfBlocked = cloudflareBlocked(cfRead);
+    if (!cfBlocked) return;
+    const fresh = blocks.filter((b) => b.layer === "cloudflare" && !b.applied_at && cfBlocked.has(normalIp(b.ip)));
+    if (fresh.length === 0) return;
+    const stampedAt = new Date().toISOString();
+    supabase
+      .from("ip_blocks")
+      .update({ applied_at: stampedAt })
+      .in("id", fresh.map((b) => b.id))
+      .then(({ error }) => {
+        if (error) console.error("Could not stamp applied_at", error);
+        else setBlocks((prev) => prev.map((b) => (fresh.some((f) => f.id === b.id) ? { ...b, applied_at: stampedAt } : b)));
+      });
+  }, [cfRead, blocks, supabase]);
 
   const stamp = state?.reported_at ? relativeTime(state.reported_at) : null;
   const reportsAllowlist = state?.ufw_allowed_ips !== null && state?.ufw_allowed_ips !== undefined;
@@ -279,22 +322,14 @@ export function FirewallPanel({
         ) : (
           <ul className="flex flex-col">
             {blocks.map((row) => {
-              const confirmed = onServerIps.has(row.ip.trim().toLowerCase());
+              const status = statusOf(row);
               return (
                 <Row
                   key={`b-${row.id}`}
                   ip={row.ip}
                   label={row.reason ?? undefined}
                   sub={LAYER_LABELS[row.layer as Layer] ?? row.layer}
-                  pills={
-                    confirmed ? (
-                      <StatusPill tone="ok">
-                        {row.applied_at ? `In force since ${shortDate(row.applied_at)}` : "On the server"}
-                      </StatusPill>
-                    ) : (
-                      <StatusPill tone="warn">Recorded only</StatusPill>
-                    )
-                  }
+                  pills={<StatusPill tone={status.tone}>{status.label}</StatusPill>}
                 />
               );
             })}
@@ -441,10 +476,6 @@ function VerifyPill({ state, layer }: { state: ReturnType<typeof verifyAgainstAg
   ) : (
     <StatusPill tone="warn">{layer} not set</StatusPill>
   );
-}
-
-function shortDate(iso: string): string {
-  return new Date(iso).toLocaleDateString("en-GB", { day: "2-digit", month: "short" });
 }
 
 function relativeTime(iso: string): string {

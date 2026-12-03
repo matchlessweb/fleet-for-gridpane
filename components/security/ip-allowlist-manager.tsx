@@ -308,7 +308,7 @@ export function IpAllowlistManager({
         <div className="flex flex-col gap-2 border-t border-border pt-5">
           <div className="flex flex-wrap items-baseline justify-between gap-2">
             <span className="rulehead pb-0 border-b-0!">Allowlist</span>
-            <StatusPill tone="neutral">Recorded here — verified by the agent</StatusPill>
+            <StatusPill className="max-w-full whitespace-normal" tone="neutral">Recorded here — verified by the agent</StatusPill>
           </div>
           <p className="text-pretty text-[12px] leading-relaxed text-muted-foreground">
             Every entry across the fleet, because the Fail2Ban file is written from all

@@ -155,6 +155,24 @@ export function SiteLinkActions({
   );
 }
 
+/**
+ * The header button's mark and words. Its width is that of the longer label, "Sign in to WP", whichever one
+ * shows: whether a site has one-click sign-in is only known once its setting has loaded, after the page has
+ * drawn, and the two labels differ by a few characters. Sizing to the longer one keeps the header's buttons
+ * still when the setting arrives (and the loading header uses the same, mark included).
+ */
+export function WpButtonContent({ sso }: { sso: boolean }) {
+  return (
+    <>
+      <WordPressMark />
+      <span className="grid">
+        <span aria-hidden="true" className="invisible col-start-1 row-start-1">Sign in to WP</span>
+        <span className="col-start-1 row-start-1 text-center">{sso ? "Sign in to WP" : "WP Admin"}</span>
+      </span>
+    </>
+  );
+}
+
 /** Labelled variant for the site detail header, where there is room for words. */
 export function SiteLinkButtons({ url, serverId }: { url: string; serverId?: number | null }) {
   const wp = useWpAdminLink(url, serverId);
@@ -171,7 +189,7 @@ export function SiteLinkButtons({ url, serverId }: { url: string; serverId?: num
         onFocus={wp.handlers.onFocus}
         onClick={wp.handlers.onClick}
       >
-        <WordPressMark /> {wp.sso ? "Sign in to WP" : "WP Admin"}
+        <WpButtonContent sso={wp.sso} />
       </a>
     </Tooltip>
   );

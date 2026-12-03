@@ -198,7 +198,9 @@ function BackupsMatrix({ selectedServerId }: { selectedServerId: string }) {
     },
     { id: "local", header: "Local", numeric: true, skeleton: "w-6", sortValue: (ag) => ag.local, cell: (ag) => ag.local },
     { id: "remote", header: "Remote", numeric: true, skeleton: "w-6", sortValue: (ag) => ag.remote, cell: (ag) => ag.remote },
-    { id: "cadences", header: "Cadences", className: "max-lg:hidden", skeleton: "w-44", cell: cadenceTags },
+    // The placeholder is as wide as a row of three tags with one- and two-digit counts (193 to 212px measured), so
+    // the columns are shared out the same way before and after the rows arrive.
+    { id: "cadences", header: "Cadences", className: "max-lg:hidden", skeleton: "w-[212px]", cell: cadenceTags },
   ];
 
   const cadenceColumns: Column<CadenceAggregate>[] = [
@@ -289,6 +291,7 @@ function BackupsMatrix({ selectedServerId }: { selectedServerId: string }) {
             rowKey={(ag) => String(ag.server.id)}
             loading={isLoading}
             skeletonRows={4}
+            actionsSkeleton="w-[100px]" // the "Cadences" button
             defaultSort={{ id: "server", dir: "asc" }}
             rowActions={(ag) => (
               <Button size="sm" onClick={() => setSelectedServerId(ag.server.id.toString())}>

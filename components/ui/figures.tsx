@@ -1,5 +1,9 @@
+"use client";
+
 import * as React from "react";
+import { usePathname } from "next/navigation";
 import { cn, tied } from "@/lib/utils";
+import { rememberText } from "./remembered-shape";
 
 type FigureTone = "default" | "ok" | "warn" | "danger";
 
@@ -42,6 +46,20 @@ const words = { up: "up", down: "down", flat: "no change" } as const;
  */
 export function Figure({ label, mark, aside, value, unit, delta, note, tone = "default", size = "md", className, ...props }: FigureProps) {
   const loading = value === null;
+  // The last value this figure showed on this page. While loading, an invisible copy of it sits under the
+  // placeholder, so the placeholder is as wide as the number will be and nothing beside it moves when the number
+  // arrives. The copy is CSS generated content: the boot script in app/layout.tsx writes one
+  // `[data-fig-hold="…"]::after` rule per remembered figure before anything paints, so a full load (built ahead of
+  // time, the server cannot know it) is as right as a page switch. Until a value is remembered, two digits stand in.
+  // Only a plain number or text is remembered, and it is never shown.
+  const path = usePathname() ?? "";
+  const holdKey = typeof label === "string" ? `${path}:${label}` : undefined;
+  const plain = typeof value === "string" || typeof value === "number" ? String(value) : null;
+  React.useEffect(() => {
+    if (!holdKey || plain === null) return;
+    rememberText(`fleet:fig:${holdKey}`, plain);
+    (window as Window & { __fleetHolds?: () => void }).__fleetHolds?.();
+  }, [holdKey, plain]);
   return (
     <div className={cn("min-w-0", className)} data-figure="" {...props}>
       <div className="flex min-h-[18px] items-center gap-2">
@@ -60,11 +78,17 @@ export function Figure({ label, mark, aside, value, unit, delta, note, tone = "d
       {/* It wraps so a change too long for a narrow column drops under the number and is never cut off. */}
       <div className={cn("mt-2 flex flex-wrap items-baseline gap-x-2.5 gap-y-1", size === "lg" ? "min-h-[64px] lg:min-h-[78px]" : "min-h-[40px]")}>
         {loading ? (
-          <span
-            aria-hidden="true"
-            // The margins make its line as tall as the number's (40, 64 or 78px): the row can wrap, so the line is no longer stretched for it.
-            className={cn("animate-pulse self-center rounded-sm bg-panel-2", size === "lg" ? "my-[6px] h-[52px] w-[3.2ch] text-[64px] lg:my-[8px] lg:h-[62px] lg:text-[78px]" : "my-[5px] h-[30px] w-[3.2ch] text-[40px]")}
-          />
+          <span aria-hidden="true" className="relative inline-flex items-baseline">
+            <span
+              data-fig-hold={holdKey}
+              data-fig-guess="00"
+              className={cn(
+                "invisible font-bold tabular-nums leading-none after:content-[attr(data-fig-guess)]",
+                size === "lg" ? "text-[64px] font-extrabold tracking-[-0.045em] lg:text-[78px]" : "text-[40px] tracking-[-0.03em]"
+              )}
+            />
+            <span className="absolute inset-0 animate-pulse rounded-sm bg-panel-2" />
+          </span>
         ) : (
           <span
             className={cn(

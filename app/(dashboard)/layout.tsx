@@ -25,10 +25,15 @@ export default function DashboardLayout({
             is held whether or not the page is long enough to scroll, so a
             short page and a long one put their content in the same place.
             The masthead and ticker pad their right side by the same width
-            (--sbw, measured in app/layout.tsx). */}
+            (--sbw, measured in app/layout.tsx).
+            relative: it is the containing block for anything absolutely placed inside it. Without that, a
+            screen-reader-only label (sr-only, position: absolute) at the bottom of a long list was placed
+            against the page instead, made the whole page taller than the window, and gave it a second
+            scrollbar on desktops that draw one: everything moved 7.5px sideways between a short page and a
+            long one (Sites, Firewall, Backups with real data). */}
         <div
           id="main-scroll-container"
-          className="flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden pb-[calc(72px+env(safe-area-inset-bottom))] [scrollbar-gutter:stable] md:pb-0"
+          className="relative flex min-h-0 flex-1 flex-col overflow-y-auto overflow-x-hidden pb-[calc(72px+env(safe-area-inset-bottom))] [scrollbar-gutter:stable] md:pb-0"
         >
           <main className="mx-auto w-full max-w-[1360px] flex-1 px-5 py-6 lg:px-8">
             <RouteBreadcrumbs />

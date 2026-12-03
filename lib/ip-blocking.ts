@@ -20,8 +20,10 @@
  *
  *   Cloudflare IP Access Rules
  *     Stops the request at the edge, before it ever costs the origin
- *     bandwidth. Only available when the site is actually proxied, and it is
- *     a dashboard action — not something to generate a shell command for.
+ *     bandwidth. Only available when the site is actually proxied. For one
+ *     address on a site whose zone the server's Fail2Ban token covers, the
+ *     block is a server command (lib/fail2ban-actions.ts); otherwise, and for
+ *     a range, it is steps in the dashboard (buildCloudflareInstructions).
  *
  * Nothing here talks to a server. Every function returns text meant to be
  * pasted into an SSH session (or, for Cloudflare, followed by hand).
@@ -406,12 +408,13 @@ export type CloudflareInstructions = {
 };
 
 /**
- * Cloudflare blocking is a dashboard action, and it stays one here.
+ * Cloudflare blocking in the dashboard: the fallback.
  *
- * There is a REST endpoint for IP Access Rules, but using it means holding a
- * zone-scoped API token in this app to spend on a job that takes fifteen
- * seconds by hand. This app does not hold that token, so it does not pretend
- * to — the operator gets steps, not a curl with a placeholder secret in it.
+ * This app holds no Cloudflare token and never will. Where the server's own
+ * token covers the site's zone, lib/fail2ban-actions.ts writes a command that
+ * uses it on the server (decided 2026-12-02). These steps are for
+ * everything else: a range, a server-wide block, a zone Fleet cannot place.
+ * The operator gets steps, never a curl with a placeholder secret in it.
  */
 export function buildCloudflareInstructions(ip: string): CloudflareInstructions {
   const addr = ip.trim() || "the address";

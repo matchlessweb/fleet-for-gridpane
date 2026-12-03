@@ -1,6 +1,7 @@
 "use client";
 
 import * as React from "react";
+import { readShares, readStored, rememberText, useRememberedText, widthStep } from "./remembered-shape";
 import { usePathname } from "next/navigation";
 import { ArrowDown, ArrowUp, ChevronDown, ChevronsUpDown } from "lucide-react";
 import { cn, tied } from "@/lib/utils";
@@ -71,6 +72,9 @@ type DataTableProps<T> = {
   pageSize?: number;
   /** Buttons at the end of a row; on a phone they sit in the opened row. */
   rowActions?: (row: T, where: "table" | "phone") => React.ReactNode;
+  /** How wide the row buttons' placeholder is while loading: a width class as wide as the buttons ("w-[100px]"), so
+   *  the columns are shared out the same way before and after the rows arrive. */
+  actionsSkeleton?: string;
   /** Shown first when a phone row is opened, above its fields (a row's meters, say). */
   phoneDetail?: (row: T) => React.ReactNode;
   selection?: Selection<T>;
@@ -97,7 +101,7 @@ function compare(a: unknown, b: unknown, dir: SortDir) {
   return dir === "asc" ? r : -r;
 }
 
-// How many rows a table held the last time it was on screen in this browser tab. Its loading shape takes that
+// How many rows a table held the last time it was on screen in this browser. Its loading shape takes that
 // size, so coming back to a page does not move what sits under the table. Nothing is known on the server or on
 // a first visit: `skeletonRows` stands in.
 const never = () => () => {};
@@ -106,7 +110,7 @@ function useRememberedRows(key: string): number | null {
     never,
     () => {
       try {
-        const raw = sessionStorage.getItem(key);
+        const raw = readStored(key);
         const n = raw === null ? NaN : Number(raw);
         return Number.isInteger(n) && n >= 0 ? n : null;
       } catch {
@@ -142,6 +146,7 @@ export function DataTable<T>({
   onSortChange,
   pageSize,
   rowActions,
+  actionsSkeleton = "w-14",
   phoneDetail,
   selection,
   rowTone,
@@ -196,16 +201,48 @@ export function DataTable<T>({
   const edge = (i: number) => cn(i === 0 && flush && "pl-0 lg:pl-0", i === lastShown && !rowActions && !rowTone && "pr-0 lg:pr-0");
   const pageKeys = shown.map(rowKey);
 
-  const rowsKey = `fleet:rows:${usePathname() ?? ""}:${noun}`;
+  const path = usePathname() ?? "";
+  const rowsKey = `fleet:rows:${path}:${noun}`;
+  // Each heading's share of the table's width, as the last loaded view had them. While loading, the placeholders
+  // sit in those columns: otherwise the browser sizes the columns to the placeholder bars, and every heading
+  // jumps sideways when the rows arrive.
+  const colsKey = `fleet:cols:${path}:${noun}`;
+  const headRow = React.useRef<HTMLTableRowElement>(null);
+  const rememberedCols = useRememberedText(colsKey);
+  // Read only while loading, and only in the browser (the server has no window and no remembered widths).
+  const shares = loading && rememberedCols ? readShares(rememberedCols, typeof window === "undefined" ? null : widthStep(window.innerWidth)) : null;
+  React.useLayoutEffect(() => {
+    if (loading || shown.length === 0) return;
+    const row = headRow.current;
+    const total = row?.getBoundingClientRect().width ?? 0;
+    if (!row || total <= 0) return;
+    const visible = [...row.cells].map((th) => th.getBoundingClientRect().width).filter((w) => w > 0);
+    rememberText(colsKey, JSON.stringify({ step: widthStep(window.innerWidth), shares: visible.map((w) => Math.round((w / total) * 10000) / 100) }));
+  });
+  // While the placeholders show, each visible heading takes its remembered share and the table is laid out fixed,
+  // so the browser uses those widths as given instead of weighing them against the placeholder bars and the
+  // headings' own width classes. Set before paint; taken off as soon as the rows are in. Hidden headings take no
+  // column, so the shares go to the visible ones in order, and only when the count matches.
+  const sharesSig = shares ? shares.join(",") : "";
+  React.useLayoutEffect(() => {
+    const row = headRow.current;
+    const table = row?.closest("table");
+    if (!row || !table) return;
+    const cells = [...row.cells];
+    const visible = cells.filter((c) => getComputedStyle(c).display !== "none");
+    const use = sharesSig ? sharesSig.split(",").map(Number) : null;
+    if (use && visible.length === use.length) {
+      visible.forEach((c, i) => { c.style.width = `${use[i]}%`; });
+      table.style.tableLayout = "fixed";
+    } else {
+      cells.forEach((c) => { c.style.width = ""; });
+      table.style.tableLayout = "";
+    }
+  }, [sharesSig]);
   const placeholders = useRememberedRows(rowsKey) ?? skeletonRows;
   const shownCount = shown.length;
   React.useEffect(() => {
-    if (loading) return;
-    try {
-      sessionStorage.setItem(rowsKey, String(shownCount));
-    } catch {
-      // private mode, or storage switched off: the default row count stands in
-    }
+    if (!loading) rememberText(rowsKey, String(shownCount));
   }, [loading, rowsKey, shownCount]);
   // The last visit found nothing: hold the room the empty message takes, not rows.
   const emptyHold = (
@@ -256,7 +293,7 @@ export function DataTable<T>({
             {sort ? `, sorted by ${columns.find((c) => c.id === sort.id)?.header ?? sort.id}, ${sort.dir === "asc" ? "ascending" : "descending"}` : ""}
           </caption>
           <thead>
-            <tr className="border-b-2 border-foreground">
+            <tr ref={headRow} className="border-b-2 border-foreground">
               {selection && (
                 <th scope="col" className="w-[34px] py-3 pr-2 text-left">
                   <input
@@ -325,7 +362,7 @@ export function DataTable<T>({
                   ))}
                   {rowActions && (
                     <td className="py-2 pl-3 lg:pl-4">
-                      <span className="ml-auto block h-[10px] w-14 animate-pulse rounded-sm bg-panel-2" />
+                      <span className={cn("ml-auto block h-[10px] animate-pulse rounded-sm bg-panel-2", actionsSkeleton)} />
                     </td>
                   )}
                 </tr>

@@ -32,10 +32,47 @@ export type SyncRun = {
   schedules: number;
   errors: number;
   message: string | null;
+  /** The sites it could not read (migration 20261202000200_sync_runs_unread.sql). Absent or null on older records. */
+  unread?: unknown;
+  /** "all" for a whole sync, "unread" for one that read only the sites an earlier one could not. */
+  scope?: SyncScope;
 };
 
+export type SyncScope = "all" | "unread";
+
+/** A site a sync could not read: enough to name it and to read it again. */
+export type UnreadSite = { id: number; url: string };
+
+/** At most this many are kept on a record: more than any fleet here, and a cap on a runaway list. */
+export const UNREAD_MAX = 500;
+
+/**
+ * The record's list of unread sites, read back from JSON. An entry without a whole-number id or an address is
+ * dropped rather than shown as a blank row; the same id twice counts once. Anything else reads as an empty list.
+ */
+export function readUnread(value: unknown): UnreadSite[] {
+  if (!Array.isArray(value)) return [];
+  const seen = new Set<number>();
+  const out: UnreadSite[] = [];
+  for (const e of value) {
+    if (!e || typeof e !== "object") continue;
+    const id = (e as { id?: unknown }).id, url = (e as { url?: unknown }).url;
+    if (typeof id !== "number" || !Number.isInteger(id) || id <= 0 || typeof url !== "string" || url.trim() === "") continue;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, url: url.trim() });
+    if (out.length >= UNREAD_MAX) break;
+  }
+  return out;
+}
+
+/** Two lists as one: every site in either, once. */
+export function mergeUnread(a: UnreadSite[], b: UnreadSite[]): UnreadSite[] {
+  return readUnread([...a, ...b]);
+}
+
 /** What a running sync may report as it goes. */
-export type SyncProgress = Partial<Pick<SyncRun, "phase" | "servers_saved" | "sites_total" | "sites_done" | "sites_read" | "schedules" | "errors" | "message">>;
+export type SyncProgress = Partial<Pick<SyncRun, "phase" | "servers_saved" | "sites_total" | "sites_done" | "sites_read" | "schedules" | "errors" | "message">> & { unread?: UnreadSite[] };
 
 /**
  * A running sync that has not reported for this long has stopped. The app's sync
@@ -115,14 +152,28 @@ export function describeSyncRun(run: SyncRun | null, now: number): SyncView {
       percent,
     };
   }
+  const again = run.scope === "unread";
   if (run.status === "running") {
     const phase = PHASE_TEXT[run.phase] ?? "Working";
-    const title = run.phase === "details" && total ? `Syncing: ${run.sites_done} of ${total} sites` : `Syncing: ${phase.toLowerCase()}`;
+    const title = again
+      ? `Reading again: ${run.sites_done} of ${total ?? "?"} site${total === 1 ? "" : "s"}`
+      : run.phase === "details" && total ? `Syncing: ${run.sites_done} of ${total} sites` : `Syncing: ${phase.toLowerCase()}`;
     const left = total && run.phase === "details" ? Math.max(0, total - run.sites_done) : null;
     const detail = `Started ${where(run)} ${ago(run.started_at, now)}.${left ? ` ${syncDuration(left).replace(/^about/, "About")} left.` : ""}${run.source === "app" ? " It runs in the tab that started it: keep that tab open." : ""}`;
     return { state: "running", title, detail, percent };
   }
   const when = ago(run.finished_at ?? run.heartbeat_at, now);
+  if (again && run.status === "complete") {
+    return { state: "complete", title: "Unread sites read", detail: `Finished ${when}: all ${total ?? run.sites_read} read again.`, percent: 100 };
+  }
+  if (again && run.status === "partial") {
+    return {
+      state: "partial",
+      title: "Read again, with gaps",
+      detail: `Finished ${when}: ${run.sites_read} of ${total ?? "?"} read again${unread ? `; ${unread} still not read (GridPane refused them or did not answer)` : ""}. Try them again in a few minutes.`,
+      percent,
+    };
+  }
   if (run.status === "complete") {
     return {
       state: "complete",
@@ -135,7 +186,7 @@ export function describeSyncRun(run: SyncRun | null, now: number): SyncView {
     return {
       state: "partial",
       title: "Last sync finished with gaps",
-      detail: `Finished ${when}: ${run.sites_read} of ${total ?? "?"} sites read${unread ? `, ${unread} not read (GridPane refused them or did not answer)` : ""}${run.errors ? `, ${run.errors} error${run.errors === 1 ? "" : "s"}` : ""}. Run it again later to read the rest.`,
+      detail: `Finished ${when}: ${run.sites_read} of ${total ?? "?"} sites read${unread ? `, ${unread} not read (GridPane refused them or did not answer)` : ""}${run.errors ? `, ${run.errors} error${run.errors === 1 ? "" : "s"}` : ""}. ${readUnread(run.unread).length ? "Read just those again below, in a few minutes." : "Run it again later to read the rest."}`,
       percent,
     };
   }
@@ -182,7 +233,7 @@ export type OpenResult =
  * that sync is returned as busy. Two calls at once cannot both start: the
  * table admits one running row.
  */
-export async function openSyncRun(db: SyncDb, opts: { source: SyncRunSource; startedBy?: string | null; now?: number }): Promise<OpenResult> {
+export async function openSyncRun(db: SyncDb, opts: { source: SyncRunSource; startedBy?: string | null; now?: number; scope?: SyncScope }): Promise<OpenResult> {
   const now = opts.now ?? Date.now();
   const cutoff = new Date(now - SYNC_STALE_AFTER_MS).toISOString();
   const nowIso = new Date(now).toISOString();
@@ -195,7 +246,9 @@ export async function openSyncRun(db: SyncDb, opts: { source: SyncRunSource; sta
 
   const made = await db
     .from("sync_runs")
-    .insert({ source: opts.source, started_by: opts.startedBy ?? null, started_at: nowIso, heartbeat_at: nowIso })
+    // scope is written only for a re-read: a whole sync leaves it to the column's default, so it still starts on a
+    // database that does not have the column yet.
+    .insert({ source: opts.source, started_by: opts.startedBy ?? null, started_at: nowIso, heartbeat_at: nowIso, ...(opts.scope === "unread" ? { scope: "unread" } : {}) })
     .select()
     .single();
   if (!made.error && made.data) return { ok: true, run: made.data as unknown as SyncRun };

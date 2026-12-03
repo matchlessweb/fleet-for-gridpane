@@ -30,6 +30,10 @@ const BREAKS: [string, (s: string) => string][] = [
   ["closing overwrites a record another sync already closed", swap('    .update({ ...progress, status, phase: "done", heartbeat_at: iso, finished_at: iso })\n    .eq("id", id)\n    .eq("status", "running");', '    .update({ ...progress, status, phase: "done", heartbeat_at: iso, finished_at: iso })\n    .eq("id", id);')],
   ["a running app sync does not say to keep its tab open", swap('run.source === "app" ? " It runs in the tab that started it: keep that tab open." : ""', '""')],
   ["the progress percent ignores the site count", swap("Math.round((run.sites_done / total) * 100)", "Math.round(run.sites_done)")],
+  ["an unread entry with no address is kept", swap('typeof url !== "string" || url.trim() === ""', 'typeof url !== "string"')],
+  ["the same unread site twice counts twice", swap("    if (seen.has(id)) continue;\n", "")],
+  ["a re-read is described as a whole sync", swap('  const again = run.scope === "unread";', '  const again = false;')],
+  ["a re-read starts as a whole sync", swap('...(opts.scope === "unread" ? { scope: "unread" } : {})', '')],
 ];
 
 if (process.argv.includes("--controls")) {
@@ -113,6 +117,17 @@ function standIn() {
 const T0 = Date.parse("2026-11-24T12:00:00Z");
 const MIN = 60_000;
 
+// A re-read says so on its record; a whole sync leaves the column to its default (and so still starts on a
+// database without it).
+{
+  const { db, rows } = standIn();
+  const e = await lib.openSyncRun(db, { source: "app", scope: "unread", now: T0 });
+  ok("a re-read is recorded as one", e.ok && (rows[0].scope ?? "absent"), "unread");
+  if (e.ok) await lib.closeSyncRun(db, e.run.id, "complete", {}, T0 + MIN);
+  const f = await lib.openSyncRun(db, { source: "cli", now: T0 + 2 * MIN });
+  ok("a whole sync does not write the column", f.ok && ("scope" in rows[1] ? "written" : "absent"), "absent");
+}
+
 // Starting, one at a time.
 {
   const { db, rows } = standIn();
@@ -154,6 +169,19 @@ const base = { id: "x", source: "app", status: "running", phase: "details", star
 const now = T0 + 3 * MIN;
 ok("no record: nothing synced yet", lib.describeSyncRun(null, now).state, "none");
 const running = lib.describeSyncRun(base, now);
+
+// The sites a sync could not read (shapes as both syncs write them).
+ok("unread: read back", lib.readUnread([{ id: 9001, url: "a.example.com" }, { id: 9002, url: "b.example.com" }]), [{ id: 9001, url: "a.example.com" }, { id: 9002, url: "b.example.com" }]);
+ok("unread: not a list is none", lib.readUnread(null), []);
+ok("unread: an entry with no address is dropped", lib.readUnread([{ id: 5, url: "" }, { id: 6, url: "c.example.com" }]), [{ id: 6, url: "c.example.com" }]);
+ok("unread: an id that is not a whole number is dropped", lib.readUnread([{ id: "7", url: "x.example.com" }, { id: 7.5, url: "y.example.com" }]), []);
+ok("unread: the same site twice counts once", lib.mergeUnread([{ id: 6, url: "c.example.com" }], [{ id: 6, url: "c.example.com" }, { id: 8, url: "d.example.com" }]), [{ id: 6, url: "c.example.com" }, { id: 8, url: "d.example.com" }]);
+const reRun = { ...base, scope: "unread", sites_total: 4, sites_done: 1, sites_read: 1 };
+ok("re-read running: says so, with its own count", lib.describeSyncRun(reRun, now).title, "Reading again: 1 of 4 sites");
+ok("re-read finished: every one read", lib.describeSyncRun({ ...reRun, status: "complete", sites_done: 4, sites_read: 4, finished_at: new Date(T0 + 3 * MIN).toISOString() }, now).title, "Unread sites read");
+ok("re-read with gaps: how many still not read", /1 still not read/.test(lib.describeSyncRun({ ...reRun, status: "partial", sites_done: 4, sites_read: 3, finished_at: new Date(T0 + 3 * MIN).toISOString() }, now).detail), true);
+ok("whole sync with gaps and a list: points to reading just those", /Read just those again/.test(lib.describeSyncRun({ ...base, status: "partial", sites_done: 101, sites_read: 99, unread: [{ id: 1, url: "a.example.com" }], finished_at: new Date(T0 + 3 * MIN).toISOString() }, now).detail), true);
+ok("whole sync with gaps, older record with no list: run it again", /Run it again later/.test(lib.describeSyncRun({ ...base, status: "partial", sites_done: 101, sites_read: 99, finished_at: new Date(T0 + 3 * MIN).toISOString() }, now).detail), true);
 ok("running: the count", running.title, "Syncing: 34 of 101 sites");
 ok("running: the percent", running.percent, 34);
 ok("the percent is of the site count", lib.describeSyncRun({ ...base, sites_total: 200, sites_done: 50 }, now).percent, 25);

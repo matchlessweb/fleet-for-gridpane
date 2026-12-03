@@ -26,6 +26,12 @@
  *   - a report that lost more than half the zones of the previous run
  *     (unless --allow-shrink) — that is a failed inventory, not a fleet change.
  *
+ * Beside report.json, a run holds ip-rules.json: each zone's Cloudflare IP
+ * Access Rules (scripts/waf-ip-rules.ts). They are stored on the zones after
+ * the report is loaded, including on a day the report is unchanged. A missing
+ * or bad file, or a database without the columns yet, is said in one line and
+ * never stops the ingest.
+ *
  * Flags: --dry-run, --latest, --allow-older, --allow-shrink, --unattended,
  *        --generated <ISO time> (override the file's modified time),
  *        --outcome <file> (the daily job: when nothing is loaded, write why to
@@ -40,6 +46,7 @@ import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { validateReport, type ReportZone } from "../lib/cloudflare-waf.ts";
 import { heldLine, heldZones, type RefreshOutcome } from "../lib/waf-refresh.ts";
+import { IP_RULES_MIGRATION, ipRulesSummary, parseIpRules, storeIpRules, type IpRulesFile } from "./waf-ip-rules.ts";
 
 // The output folder, found the same way as fleet_output_dir in
 // scripts/lib-fleet-output.sh: the environment, then the settings file, then
@@ -208,6 +215,25 @@ console.log(`rules       ${ruleCount}, ${maskedCount} with a masked value`);
 console.log(`findings    ${zones.filter((z) => z.findings.length > 0).length} zones`);
 console.log(`validation  passed: ${zones.length} zones and ${ruleCount} expressions checked for unmasked values`);
 
+// The IP Access Rules beside the report. Their own check; a problem here is said
+// and the report is loaded all the same.
+const ipRulesPath = join(dirname(reportPath), "ip-rules.json");
+let ipRules: IpRulesFile | null = null;
+if (!existsSync(ipRulesPath)) {
+  console.log("ip rules    none in this run (no ip-rules.json): not stored");
+} else if (statSync(ipRulesPath).mtimeMs < statSync(reportPath).mtimeMs) {
+  // The inventory writes report.json first and ip-rules.json after it. One that is
+  // older was left by an earlier run in the same folder (a day's runs share one).
+  console.log("ip rules    NOT stored: ip-rules.json is older than report.json, so it is from an earlier run");
+} else {
+  const parsed = parseIpRules(readFileSync(ipRulesPath, "utf8"));
+  if ("problem" in parsed) console.log(`ip rules    NOT stored: ${parsed.problem}`);
+  else {
+    ipRules = parsed.file;
+    console.log(`ip rules    ${ipRulesSummary(ipRules)}`);
+  }
+}
+
 if (dryRun) {
   console.log("\ndry run: nothing written.");
   process.exit(0);
@@ -266,6 +292,16 @@ const { data, error } = await supabase.rpc("ingest_cloudflare_waf", {
   p_allow_older: flag("--allow-older"),
 });
 if (error) fail(error.message);
+
+// The report is in. Now each zone's IP rules, which change on days the report does not.
+if (ipRules) {
+  const ip = await storeIpRules(supabase, ipRules, new Set(zones.map((z) => z.zone_id)));
+  if (ip.missing) {
+    console.log(`ip rules    NOT stored: the database has no ip_rules column yet. Apply ${IP_RULES_MIGRATION} (bash scripts/apply-sql.sh <file>).`);
+  } else {
+    console.log(`ip rules    stored on ${ip.stored} zones${ip.failed.length ? `; could not be stored on ${ip.failed.length}: ${ip.failed.join(", ")}` : ""}`);
+  }
+}
 
 const result = data as { changed: boolean; confirmed?: boolean; run_id: number; removed?: string[] };
 if (!result.changed && result.confirmed) {

@@ -28,6 +28,9 @@ import { classifyWebLock, WEB_LOCK_ORDER, type WebLock } from "@/lib/web-lock";
 import { OtherAddresses, RangesSource, WebLockPill } from "@/components/security/web-lock";
 import { useCloudflareRanges } from "@/components/security/use-cloudflare-ranges";
 import type { Database } from "@/lib/database.types";
+import { useCloudflareIpRules } from "@/components/security/use-cloudflare-ip-rules";
+import { blockStatus, normalIp, type BlockStatus } from "@/lib/ip-block-status";
+import { LAYER_LABELS, type Layer } from "@/lib/ip-blocking";
 
 type AllowRow = Database["public"]["Tables"]["ip_allowlist"]["Row"];
 type BlockRow = Database["public"]["Tables"]["ip_blocks"]["Row"];
@@ -36,7 +39,20 @@ type Server = Database["public"]["Tables"]["servers"]["Row"];
 
 type WebRow = { server: Server; state: FirewallState | undefined; lock: WebLock };
 type AllowView = { row: AllowRow; confirmed: number };
-type BlockedEntry = { ip: string; server: string; serverId: number; where: string };
+/**
+ * One blocked address on one layer: a row of Fleet's ledger with what the
+ * read-backs say about it, or something an agent found that the ledger lacks.
+ */
+type BlockedEntry = {
+  key: string;
+  ip: string;
+  server: string;
+  serverId: number;
+  /** The site it applies to, or null for the whole server. */
+  site: { id: number; url: string } | null;
+  where: string;
+  status: BlockStatus | null;
+};
 
 /**
  * Fleet-wide firewall view.
@@ -51,6 +67,7 @@ export default function FirewallPage() {
   const [servers, setServers] = useState<Server[]>([]);
   const [allows, setAllows] = useState<AllowRow[]>([]);
   const [blocks, setBlocks] = useState<BlockRow[]>([]);
+  const [siteUrls, setSiteUrls] = useState<Map<number, string>>(new Map());
   const [states, setStates] = useState<Record<number, FirewallState>>({});
   const [loading, setLoading] = useState(true);
   const [allowOpen, setAllowOpen] = useState(false);
@@ -86,11 +103,12 @@ export default function FirewallPage() {
   useEffect(() => {
     let cancelled = false;
     (async () => {
-      const [serverRes, allowRes, blockRes, stateRes] = await Promise.all([
+      const [serverRes, allowRes, blockRes, stateRes, siteRes] = await Promise.all([
         supabase.from("servers").select("*").order("label"),
         supabase.from("ip_allowlist").select("*").is("removed_at", null).order("created_at", { ascending: false }),
         supabase.from("ip_blocks").select("*").is("removed_at", null).order("created_at", { ascending: false }),
         supabase.from("server_firewall_state").select("*"),
+        supabase.from("sites").select("id,url"),
       ]);
       if (cancelled) return;
       if (serverRes.error) console.error("Servers fetch failed", serverRes.error);
@@ -101,6 +119,7 @@ export default function FirewallPage() {
       setServers(serverRes.data ?? []);
       setAllows(allowRes.data ?? []);
       setBlocks(blockRes.data ?? []);
+      setSiteUrls(new Map((siteRes.data ?? []).filter((r) => r.url).map((r) => [r.id, r.url as string])));
       setStates(
         Object.fromEntries(((stateRes.data ?? []) as FirewallState[]).map((s) => [s.server_id, s]))
       );
@@ -147,26 +166,68 @@ export default function FirewallPage() {
   const serverName = (id: number | null) =>
     servers.find((s) => s.id === id)?.label ?? (id ? `node ${id}` : "—");
 
-  /** Everything the agents report as blocked, flattened with its origin. */
-  const onServer = useMemo(() => {
+  // Cloudflare rows are confirmed by the daily read of each site's zone.
+  const cfRules = useCloudflareIpRules(blocks.some((b) => b.layer === "cloudflare"));
+
+  /**
+   * Every blocked address: each open ledger row with its status, then whatever
+   * an agent reports (UFW, nginx) that no ledger row accounts for.
+   */
+  const blocked = useMemo(() => {
     const names = new Map(servers.map((s) => [s.id, s.label ?? `node ${s.id}`]));
     const out: BlockedEntry[] = [];
+    const accounted = new Set<string>();
+    for (const row of blocks) {
+      const serverId = row.server_id ?? 0;
+      const state = states[serverId];
+      const url = row.site_id ? siteUrls.get(row.site_id) : undefined;
+      const nginx = new Set<string>();
+      const denies = state?.nginx_denies;
+      if (url && denies && typeof denies === "object" && !Array.isArray(denies)) {
+        const list = (denies as Record<string, unknown>)[url];
+        if (Array.isArray(list)) for (const a of list) if (typeof a === "string") nginx.add(normalIp(a));
+      }
+      const status = blockStatus(row, {
+        serverIps: state ? (row.layer === "ufw" ? new Set((state.ufw_denied_ips ?? []).map(normalIp)) : nginx) : null,
+        cloudflare: row.layer === "cloudflare" ? cfRules.readFor(url) : null,
+      });
+      if (row.layer === "ufw") accounted.add(`${serverId}|ufw|${normalIp(row.ip)}`);
+      if (row.layer === "nginx" && url) accounted.add(`${serverId}|nginx · ${url}|${normalIp(row.ip)}`);
+      out.push({
+        key: `l-${row.id}`,
+        ip: row.ip,
+        server: names.get(serverId) ?? `node ${serverId}`,
+        serverId,
+        site: row.site_id && url ? { id: row.site_id, url } : null,
+        where: LAYER_LABELS[row.layer as Layer] ?? row.layer,
+        status,
+      });
+    }
     for (const state of Object.values(states)) {
       const label = names.get(state.server_id) ?? `node ${state.server_id}`;
-      for (const ip of state.ufw_denied_ips ?? []) {
-        out.push({ ip, server: label, serverId: state.server_id, where: "ufw" });
-      }
+      const found: { ip: string; where: string; url?: string }[] = [];
+      for (const ip of state.ufw_denied_ips ?? []) found.push({ ip, where: "ufw" });
       for (const [site, ips] of Object.entries(state.nginx_denies ?? {})) {
-        for (const ip of ips) out.push({ ip, server: label, serverId: state.server_id, where: `nginx · ${site}` });
+        for (const ip of ips) found.push({ ip, where: `nginx · ${site}`, url: site });
+      }
+      for (const f of found) {
+        if (accounted.has(`${state.server_id}|${f.where}|${normalIp(f.ip)}`)) continue;
+        const siteId = f.url ? [...siteUrls.entries()].find(([, u]) => u === f.url)?.[0] : undefined;
+        out.push({
+          key: `a-${state.server_id}-${f.where}-${f.ip}`,
+          ip: f.ip,
+          server: label,
+          serverId: state.server_id,
+          site: f.url && siteId ? { id: siteId, url: f.url } : null,
+          where: f.where === "ufw" ? LAYER_LABELS.ufw : "nginx deny",
+          status: null,
+        });
       }
     }
     return out;
-  }, [states, servers]);
+  }, [blocks, states, servers, siteUrls, cfRules]);
 
-  const recordedIps = useMemo(
-    () => new Set(blocks.map((b) => b.ip.trim().toLowerCase())),
-    [blocks]
-  );
+  const inForceCount = blocked.filter((e) => e.status?.state === "in-force" || e.status === null).length;
 
   /** How many servers report allowlist state at all — see the NULL convention. */
   const reportingServers = Object.values(states).filter((s) => s.ufw_allowed_ips !== null).length;
@@ -322,7 +383,7 @@ export default function FirewallPage() {
     },
   ];
 
-  const isRecorded = (entry: BlockedEntry) => recordedIps.has(entry.ip.trim().toLowerCase());
+  const STATE_ORDER: Record<string, number> = { missing: 0, recorded: 1, waiting: 2, "in-force": 3 };
   const blockedColumns: Column<BlockedEntry>[] = [
     {
       id: "ip",
@@ -332,30 +393,38 @@ export default function FirewallPage() {
       sortValue: (e) => e.ip,
       cell: (e, where) =>
         where === "phone" ? (
-          <span className="font-mono">{e.ip}</span>
+          <span className="font-mono [overflow-wrap:anywhere]">{e.ip}</span>
         ) : (
           <Copyable value={e.ip} what="IP address" className="font-semibold [&>button]:-my-1" />
         ),
     },
     {
-      id: "server",
-      header: "Server",
+      id: "applies",
+      header: "Applies to",
       phone: "subtitle",
       grow: true,
       skeleton: "w-32",
-      sortValue: (e) => e.server,
-      cell: (e) => (
-        <Link href={`/servers/${e.serverId}`} className="block truncate transition-colors duration-150 hover:text-primary">
-          {e.server}
-        </Link>
-      ),
+      sortValue: (e) => e.site?.url ?? e.server,
+      cell: (e) =>
+        e.site ? (
+          <span className="block min-w-0 truncate">
+            <Link href={`/sites/${e.site.id}`} className="transition-colors duration-150 hover:text-primary">
+              {e.site.url}
+            </Link>
+            <span className="text-muted-foreground">{` · ${e.server}`}</span>
+          </span>
+        ) : (
+          <Link href={`/servers/${e.serverId}`} className="block truncate transition-colors duration-150 hover:text-primary">
+            {`${e.server}, whole server`}
+          </Link>
+        ),
     },
     {
       id: "where",
       header: "Layer",
       skeleton: "w-24",
       sortValue: (e) => e.where,
-      cell: (e) => <span className="whitespace-nowrap font-mono text-[11.5px] text-muted-foreground">{e.where}</span>,
+      cell: (e) => <span className="whitespace-nowrap text-[12px] text-muted-foreground">{e.where}</span>,
     },
     {
       id: "status",
@@ -363,9 +432,14 @@ export default function FirewallPage() {
       end: true,
       phone: "trailing",
       skeleton: "w-16",
-      sortValue: (e) => (isRecorded(e) ? 1 : 0),
-      sortWords: ["no record first", "recorded first"],
-      cell: (e) => (isRecorded(e) ? <StatusPill tone="ok">Recorded</StatusPill> : <StatusPill tone="neutral">No record</StatusPill>),
+      sortValue: (e) => (e.status ? STATE_ORDER[e.status.state] : 4),
+      sortWords: ["needs a look first", "in place first"],
+      cell: (e) =>
+        e.status ? (
+          <StatusPill tone={e.status.tone} className="max-w-full whitespace-normal">{e.status.label}</StatusPill>
+        ) : (
+          <StatusPill tone="neutral">Found, not recorded</StatusPill>
+        ),
     },
   ];
 
@@ -450,34 +524,32 @@ export default function FirewallPage() {
         </Callout>
       )}
 
-      {/* ---------------- Web ports ---------------- */}
+      {/* ---------------- Blocks ---------------- */}
       <section>
-        <PanelHeader title="Web ports 80 / 443" meta={loading ? "– of – locked to Cloudflare" : `${lockedCount} of ${servers.length} locked to Cloudflare`} />
-        <DataTable
-          noun="web ports"
-          columns={webColumns}
-          rows={webLocks}
-          rowKey={(w) => String(w.server.id)}
-          loading={loading}
-          empty={{ title: "No servers yet", hint: "Each server's web ports are listed here once it is in the fleet." }}
+        <PanelHeader
+          title="Blocked"
+          meta={
+            loading
+              ? "– of – in place"
+              : `${inForceCount} of ${blocked.length} in place`
+          }
         />
-        <div className="mt-3 flex flex-col gap-1">
-          {/* No text-wrap: pretty here. A sentence joins this note once the fleet has loaded, and pretty
-              would re-break the words already on screen; plain wrapping only ever adds after them. */}
-          <p className="text-[11.5px] leading-relaxed text-faint">
-            Locked means only Cloudflare can reach the sites, so a visitor who knows a server&apos;s IP cannot skip Cloudflare and
-            its firewall rules. On a GridPane server, <span className="font-mono text-muted-foreground">gp cloudflare enable</span>{" "}
-            locks it and <span className="font-mono text-muted-foreground">gp cloudflare disable</span> undoes{"\u00a0"}it.
-            {!loading && webReporting < servers.length && (
-              <>
-                {" "}
-                {servers.length - webReporting} of {servers.length} servers run an agent that predates this check;{" "}
-                <span className="font-mono text-muted-foreground">scripts/fix-telemetry-crontabs.sh --update</span> closes the{"\u00a0"}gap.
-              </>
-            )}
-          </p>
-          <RangesSource ranges={cloudflare} />
-        </div>
+        <DataTable
+          noun="blocked addresses"
+          columns={blockedColumns}
+          rows={blocked}
+          rowKey={(e) => e.key}
+          loading={loading}
+          skeletonRows={3}
+          pageSize={25}
+          empty={{
+            title: "Nothing blocked",
+            hint: "A block made from a site's Fail2Ban tab or a server's Block an IP appears here, with whether it is in place, alongside anything an agent finds already on a server.",
+          }}
+        />
+        <p className="pt-3 text-pretty text-[12px] leading-relaxed text-muted-foreground">
+          {"In place means a read-back found it: the server agent for UFW and nginx (every few minutes), the daily Cloudflare read for Cloudflare. To lift one, open its site or server and use Manage."}
+        </p>
       </section>
 
       {/* ---------------- Allowlist ---------------- */}
@@ -509,30 +581,36 @@ export default function FirewallPage() {
         )}
       </section>
 
-      {/* ---------------- Blocks ---------------- */}
+      {/* ---------------- Web ports ---------------- */}
       <section>
-        <PanelHeader title="Blocked" meta={loading ? "– live on servers · – recorded" : `${onServer.length} live on servers · ${blocks.length} recorded`} />
+        <PanelHeader title="Web ports 80 / 443" meta={loading ? "– of – locked to Cloudflare" : `${lockedCount} of ${servers.length} locked to Cloudflare`} />
         <DataTable
-          noun="blocked addresses"
-          columns={blockedColumns}
-          rows={onServer}
-          rowKey={(e) => `${e.serverId}-${e.where}-${e.ip}`}
+          noun="web ports"
+          columns={webColumns}
+          rows={webLocks}
+          rowKey={(w) => String(w.server.id)}
           loading={loading}
-          skeletonRows={3}
-          pageSize={25}
-          empty={
-            blocks.length === 0
-              ? {
-                  title: "Nothing blocked",
-                  hint: "Blocks composed on a server or site page appear here, alongside anything the agent finds already in place.",
-                }
-              : {
-                  title: "No server reports a block",
-                  hint: `${blocks.length} ${blocks.length === 1 ? "block is" : "blocks are"} recorded, and no agent finds one in place.`,
-                }
-          }
+          empty={{ title: "No servers yet", hint: "Each server's web ports are listed here once it is in the fleet." }}
         />
+        <div className="mt-3 flex flex-col gap-1">
+          {/* No text-wrap: pretty here. A sentence joins this note once the fleet has loaded, and pretty
+              would re-break the words already on screen; plain wrapping only ever adds after them. */}
+          <p className="text-[11.5px] leading-relaxed text-faint">
+            Locked means only Cloudflare can reach the sites, so a visitor who knows a server&apos;s IP cannot skip Cloudflare and
+            its firewall rules. On a GridPane server, <span className="font-mono text-muted-foreground">gp cloudflare enable</span>{" "}
+            locks it and <span className="font-mono text-muted-foreground">gp cloudflare disable</span> undoes{"\u00a0"}it.
+            {!loading && webReporting < servers.length && (
+              <>
+                {" "}
+                {servers.length - webReporting} of {servers.length} servers run an agent that predates this check;{" "}
+                <span className="font-mono text-muted-foreground">scripts/fix-telemetry-crontabs.sh --update</span> closes the{"\u00a0"}gap.
+              </>
+            )}
+          </p>
+          <RangesSource ranges={cloudflare} />
+        </div>
       </section>
+
 
       {allowManager}
     </div>

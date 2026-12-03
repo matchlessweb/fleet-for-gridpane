@@ -3,8 +3,9 @@ import { getPatchstackProtection, screenPatchstackResponse } from "../../../../p
 import { createClient } from "@supabase/supabase-js";
 import { refuseUnlessStrong } from "@/lib/api-guard";
 import { cachingColumns, cachingFromRecord } from "@/lib/site-caching";
+import { backupDestinationsFromRecord, vulnsFromRecord } from "@/lib/site-vulns-backups";
 import { listTotal, planRetirement, refusal, retireServers, RETIRE_CALLS, type RetireDb } from "@/lib/server-retire";
-import { ago, closeSyncRun, finishedStatus, openSyncRun, touchSyncRun, type SyncDb, type SyncProgress } from "@/lib/sync-runs";
+import { ago, closeSyncRun, finishedStatus, mergeUnread, openSyncRun, readUnread, touchSyncRun, UNREAD_MAX, type SyncDb, type SyncProgress, type UnreadSite } from "@/lib/sync-runs";
 export const dynamic = "force-dynamic";
 export const maxDuration = 300; // Allow up to 5 minutes to ride out GridPane 429 rate limits
 
@@ -126,7 +127,9 @@ function phpConfigRow(site: { id: number; url: string }, gp: Record<string, unkn
   if (found === 0) return null;
   // The caching settings come from the same record. They are added after the count above:
   // null is a real answer for them (no page cache on), so they prove nothing about its shape.
-  return { ...row, ...cachingColumns(cachingFromRecord(gp)) };
+  // The remote backup destinations are in the record only, not in the site list. null is a
+  // real answer for them too (no list in the record), so they are also added after the count.
+  return { ...row, ...cachingColumns(cachingFromRecord(gp)), backup_destinations: backupDestinationsFromRecord(gp) };
 }
 
 type SyncRequestBody = {
@@ -143,7 +146,12 @@ type SyncRequestBody = {
     errors?: number;
     audited?: number;
     total?: number;
+    // The sites earlier passes could not read, handed back by the browser like the counts.
+    unread?: unknown;
   };
+  // Read only these stored sites (the ones an earlier sync could not), sent with every pass: no server or
+  // site list, nothing removed. Ids not stored are ignored.
+  only?: unknown;
 };
 
 export async function POST(req: Request) {
@@ -170,6 +178,14 @@ export async function POST(req: Request) {
   const body: SyncRequestBody = await req.json().catch(() => ({}));
   const cursor: number | null = typeof body?.cursor === "number" ? body.cursor : null;
   const isResume = cursor !== null;
+  // A re-read of sites an earlier sync could not read: their ids, whole numbers only, at most UNREAD_MAX.
+  const onlyIds: number[] | null = Array.isArray(body?.only)
+    ? [...new Set(body.only.filter((n): n is number => typeof n === "number" && Number.isInteger(n) && n > 0))].slice(0, UNREAD_MAX)
+    : null;
+  const onlyMode = onlyIds !== null && onlyIds.length > 0;
+  if (onlyIds !== null && !onlyMode) {
+    return screenPatchstackResponse(new Response(JSON.stringify({ error: "No sites to read again were sent." }), { status: 400, headers: { "Content-Type": "application/json" } }), req, psProtection);
+  }
 
   // A pass that had to widen its pacing hands the learned interval to the next
   // one; otherwise every pass would relearn the same lesson from scratch.
@@ -203,7 +219,7 @@ export async function POST(req: Request) {
   let recordNote: string | null = null;
   if (!isResume) {
     spentBefore += 3;
-    const opened = await openSyncRun(runs, { source: "app" });
+    const opened = await openSyncRun(runs, { source: "app", scope: onlyMode ? "unread" : undefined });
     if (opened.ok) {
       runId = opened.run.id;
     } else if (opened.busy) {
@@ -230,6 +246,10 @@ export async function POST(req: Request) {
         let prunedCount = Number(body?.stats?.pruned) || 0;
         let errorCount = Number(body?.stats?.errors) || 0;
         let auditedCount = Number(body?.stats?.audited) || 0;
+        // The sites this sync could not read (GridPane refused them, did not answer, or answered with an error),
+        // carried from pass to pass by the browser and written to the record, so they can be read again alone.
+        let unreadSites: UnreadSite[] = isResume ? readUnread(body?.stats?.unread) : [];
+        const noteUnread = (site: { id: number | string; url: string }) => { unreadSites = mergeUnread(unreadSites, [{ id: Number(site.id), url: site.url }]); };
 
         // Every outbound call — GridPane or Supabase — is a Cloudflare
         // subrequest. Count them rather than estimating: the ceiling is what
@@ -336,7 +356,7 @@ export async function POST(req: Request) {
         // Stages 1 and 2 reconcile the server and site matrices against
         // GridPane. They only need to run once per sync, so a resumed pass
         // skips straight to the audit loop and spends its whole budget there.
-        if (!isResume) {
+        if (!isResume && !onlyMode) {
 
         // Servers GridPane no longer lists are removed after the site list is in
         // (stage 2), because that list is half the proof. See lib/server-retire.ts.
@@ -476,6 +496,8 @@ export async function POST(req: Request) {
                       pm_max_children: s.pm_max_children ?? null,
                       is_ssl: !!s.is_ssl,
                       is_wsod: !!s.is_wsod,
+                      // GridPane's vulnerability flag is in the list, so every sync refreshes it.
+                      wp_vulns_found: vulnsFromRecord(s),
                       built_at: s.built_at || null,
                       staging_site_built_at: s.staging_site_built_at || null,
                       site_nickname: existing ? (existing.site_nickname || null) : (nickByUrl.get(s.url as string) ?? null)
@@ -530,15 +552,14 @@ export async function POST(req: Request) {
         // The whole site list is loaded every pass and sliced by the cursor, so
         // one subrequest yields both the remaining work and the true total for
         // progress reporting across passes.
+        // A re-read loads only the sites it was sent, if they are still stored.
         spend();
-        const { data: activeSites, error: siteError } = await supabase
-          .from("sites")
-          .select("id, url")
-          .order("id", { ascending: true });
+        const siteQuery = supabase.from("sites").select("id, url");
+        const { data: activeSites, error: siteError } = await (onlyMode ? siteQuery.in("id", onlyIds!) : siteQuery).order("id", { ascending: true });
 
         if (siteError || !activeSites || activeSites.length === 0) {
           sendState({ type: "error", msg: "Failed to load active sites matrix from database." });
-          await finish("failed", { message: siteError ? `The stored sites could not be read: ${siteError.message}` : "No sites are stored, so there was nothing to read." });
+          await finish("failed", { message: siteError ? `The stored sites could not be read: ${siteError.message}` : onlyMode ? "None of the sites to read again is stored any more." : "No sites are stored, so there was nothing to read." });
           controller.close();
           return;
         }
@@ -547,7 +568,7 @@ export async function POST(req: Request) {
 
         const progressNow = (done: number): SyncProgress => ({
           phase: "details", sites_total: activeSites.length, sites_done: done,
-          sites_read: auditedCount, schedules: recoveredCount, errors: errorCount,
+          sites_read: auditedCount, schedules: recoveredCount, errors: errorCount, unread: unreadSites,
         });
         const closeAtEnd = async () => {
           const status = finishedStatus({ sitesTotal: activeSites.length, sitesRead: auditedCount, errors: errorCount });
@@ -555,8 +576,8 @@ export async function POST(req: Request) {
           await finish(status, {
             ...progressNow(activeSites.length),
             message: status === "complete"
-              ? `Read all ${activeSites.length} sites.`
-              : `Read ${auditedCount} of ${activeSites.length} sites${unread > 0 ? `; ${unread} not read` : ""}${errorCount ? `; ${errorCount} error(s)` : ""}.`,
+              ? `Read all ${activeSites.length} sites${onlyMode ? " again" : ""}.`
+              : `Read ${auditedCount} of ${activeSites.length} sites${onlyMode ? " again" : ""}${unread > 0 ? `; ${unread} not read` : ""}${errorCount ? `; ${errorCount} error(s)` : ""}.`,
           });
         };
 
@@ -650,7 +671,7 @@ export async function POST(req: Request) {
              sendState({
                type: "paused",
                cursor: lastCompletedId,
-               stats: { recovered: recoveredCount, pruned: prunedCount, errors: errorCount, audited: auditedCount, total: activeSites.length },
+               stats: { recovered: recoveredCount, pruned: prunedCount, errors: errorCount, audited: auditedCount, total: activeSites.length, unread: unreadSites },
                interval: gridPaneInterval,
                subrequests,
                msg: `Budget reached after ${auditedCount}/${activeSites.length} sites (${subrequests} subrequests spent) — resuming in a fresh pass...`
@@ -712,6 +733,8 @@ export async function POST(req: Request) {
                  errorCount++;
                  sendState({ type: "progress", completed: i + 1, total: activeSites.length, recovered: recoveredCount, errors: errorCount, msg: `Fault ${gpRes.status}: ${site.url} (GridPane rejected access)` });
               }
+              // A 404 removed the site above: it is gone, not unread.
+              if (gpRes.status !== 404) noteUnread(site);
               lastCompletedId = Number(site.id);
               continue;
             }
@@ -757,6 +780,7 @@ export async function POST(req: Request) {
 
           } catch (err) {
              errorCount++;
+             noteUnread(site);
              lastCompletedId = Number(site.id);
              sendState({ type: "progress", completed: i + 1, total: activeSites.length, recovered: recoveredCount, errors: errorCount, msg: `Fault reading ${site.id}: ${(err as { message?: string }).message}` });
           }

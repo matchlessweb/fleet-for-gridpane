@@ -666,9 +666,95 @@ def zone_list(tok):
             return zones
     raise SystemExit("zone list failed: no end after %d pages" % ZONE_MAX_PAGES)
 
+IPR_PAGE = 500        # IP Access Rules asked for per request
+IPR_MAX_PAGES = 100   # a zone that needs more requests than this is not being read properly
+IPR_TARGETS = ("ip", "ip6", "ip_range")
+
+def fleet_brand():
+    """The brand that starts the notes Fleet writes on Cloudflare rules: FLEET_BRAND in
+    scripts/lib-fleet-names.sh and BRAND in lib/fail2ban-actions.ts, the server prefix
+    with a capital first letter. Read the same way: FLEET_PREFIX, else the ONE line
+    `prefix: "..."` in fleet.config.ts (FLEET_CONFIG_FILE for a test). None when it
+    cannot be read or is not a valid prefix: then no rule is called Fleet's."""
+    p = os.environ.get("FLEET_PREFIX") or ""
+    if not p:
+        f = os.environ.get("FLEET_CONFIG_FILE") or os.path.join(
+            os.path.dirname(os.path.abspath(__file__)), "..", "fleet.config.ts")
+        try:
+            text = open(f).read()
+        except OSError:
+            return None
+        found = re.findall(r'^[ \t]*prefix:[ \t]*"([^"\\]*)",?[ \t]*(?://.*)?$', text, re.M)
+        if len(found) != 1:
+            return None
+        p = found[0]
+    if not re.fullmatch(r"[a-z][a-z0-9]{1,14}", p):
+        return None
+    return p[0].upper() + p[1:]
+
+def ip_rule_kind(notes, brand):
+    """Who made an IP Access Rule, from the start of its note: "permanent" (Fleet's
+    permanent block), "fail2ban" (a ban the Fail2Ban action holds) or "other" (made by
+    hand, or by anything else). The prefixes are PERMANENT_NOTE_PREFIX and
+    F2B_NOTE_PREFIX in lib/fail2ban-actions.ts, matched with case. Only the kind
+    leaves this function: a note is free text and can hold an email address or a
+    reason nobody meant to publish, so it is never stored."""
+    notes = notes if isinstance(notes, str) else ""
+    if brand and notes.startswith(brand + " permanent block"):
+        return "permanent"
+    if brand and notes.startswith(brand + " Fail2Ban "):
+        return "fail2ban"
+    return "other"
+
+def ip_access_rules(tok, zid, brand):
+    """A zone's IP Access Rules on single addresses and ranges, as
+    [{"ip", "mode", "kind", "scope"}] sorted by address, or None.
+
+    None means "could not be read" (no permission, no answer, a page missing), and
+    the app then says Cloudflare was not checked rather than that a block is gone.
+    Unlike a ruleset read, a failure here never stops the run: these rules answer
+    "is this block in place", not "is this zone protected". The same paging rule as
+    dns_records: a list is only ever the whole list."""
+    out, total = [], None
+    for page in range(1, IPR_MAX_PAGES + 1):
+        d = fetch(tok, "/zones/%s/firewall/access_rules/rules?per_page=%d&page=%d" % (zid, IPR_PAGE, page))
+        got = d.get("result")
+        if not d.get("success") or not isinstance(got, list):
+            return None
+        for r in got:
+            if not isinstance(r, dict):
+                continue
+            conf = r.get("configuration") if isinstance(r.get("configuration"), dict) else {}
+            if conf.get("target") not in IPR_TARGETS or not isinstance(conf.get("value"), str):
+                continue
+            out.append({"ip": conf["value"], "mode": r.get("mode"),
+                        "kind": ip_rule_kind(r.get("notes"), brand),
+                        "scope": (r.get("scope") if isinstance(r.get("scope"), dict) else {}).get("type")})
+        ri = d.get("result_info")
+        said = ri.get("total_count") if isinstance(ri, dict) else None
+        if isinstance(said, int) and not isinstance(said, bool):
+            total = said
+        seen = (page - 1) * IPR_PAGE + len(got)
+        if not got:
+            return None if total is not None and total > seen else sorted(out, key=lambda x: x["ip"])
+        if len(got) < IPR_PAGE and total == seen:
+            return sorted(out, key=lambda x: x["ip"])
+    return None
+
+def ip_rules_file(raw, read_at):
+    """What ip-rules.json holds: the time Cloudflare was read and, per zone, its id and
+    rules (None when unread). Kept out of report.json on purpose: the report holds no
+    address, and a ban coming or going must not make a new WAF run every day."""
+    return {"read_at": read_at,
+            "zones": {name: {"zone_id": v["zone"], "ip_rules": v.get("ip_rules")}
+                      for name, v in sorted(raw.items())}}
+
 def sweep(tok, verbose=True):
     zones = zone_list(tok)
     if verbose: print("zones visible: %d" % len(zones))
+    brand = fleet_brand()
+    if verbose and not brand:
+        print("  note: no server prefix in fleet.config.ts (or FLEET_PREFIX), so no IP rule is marked as Fleet's")
     raw = {}
     for i, z in enumerate(zones, 1):
         zid, name = z["id"], z["name"]
@@ -692,6 +778,7 @@ def sweep(tok, verbose=True):
             unread("the rate-limit rules", name, rl)
         rec["ratelimit_rules"] = len((rl.get("result") or {}).get("rules") or []) if rl.get("success") else 0
         rec["dns"] = dns_records(tok, zid)
+        rec["ip_rules"] = ip_access_rules(tok, zid, brand)
         raw[name] = rec
         if verbose and i % 10 == 0: print("  %d/%d" % (i, len(zones)))
         time.sleep(0.04)
@@ -939,6 +1026,106 @@ def _selftest(SAMPLE, TMP):
             out = str(e)
         check("CONTROL sweep: a failed rate-limit read stops the run too",
               "could not read the rate-limit rules for example.com" in out)
+
+        # IP Access Rules: who made each one comes from the start of its note,
+        # and the note itself never leaves the function.
+        print("IP Access Rules: the address, the mode and who made it; never the note")
+        check("a note that starts with the brand's permanent-block prefix is Fleet's permanent block",
+              ip_rule_kind("Acme permanent block 2026-12-03: guessing passwords", "Acme") == "permanent")
+        check("a note that starts with the brand's Fail2Ban prefix is a Fail2Ban ban",
+              ip_rule_kind("Acme Fail2Ban mw-example-1a2b-s", "Acme") == "fail2ban")
+        check("CONTROL a different case, a near miss, another brand or no note is someone else's rule",
+              [ip_rule_kind(n, "Acme") for n in ("acme permanent block", "Acme Fail2Banned",
+               "Other permanent block 2026-12-03", "", None)] == ["other"] * 5)
+        check("CONTROL with no brand nothing is called Fleet's",
+              ip_rule_kind("Acme permanent block 2026-12-03", None) == "other")
+        saved_env = {k: os.environ.get(k) for k in ("FLEET_PREFIX", "FLEET_CONFIG_FILE")}
+        try:
+            os.environ["FLEET_PREFIX"] = "acme"
+            b1 = fleet_brand()
+            os.environ["FLEET_PREFIX"] = "Bad prefix!"
+            b2 = fleet_brand()
+            del os.environ["FLEET_PREFIX"]
+            cfg = os.path.join(TMP, "fleet.config.ts")
+            with open(cfg, "w") as f: f.write('export default {\n  server: {\n    prefix: "zenith", // files\n  },\n};\n')
+            os.environ["FLEET_CONFIG_FILE"] = cfg
+            b3 = fleet_brand()
+            with open(cfg, "a") as f: f.write('  prefix: "beta",\n')
+            b4 = fleet_brand()
+        finally:
+            for k, v in saved_env.items():
+                if v is None: os.environ.pop(k, None)
+                else: os.environ[k] = v
+        check("the brand is the server prefix with a capital, from FLEET_PREFIX or the one prefix line in the config",
+              b1 == "Acme" and b3 == "Zenith")
+        check("CONTROL an invalid prefix, or two prefix lines, gives no brand", b2 is None and b4 is None)
+
+        def ipr(value, target="ip", mode="block", notes="", scope="zone"):
+            return {"id": "r-" + value, "mode": mode, "notes": notes, "scope": {"type": scope},
+                    "configuration": {"target": target, "value": value}}
+        SECRET_NOTE = "Acme permanent block 2026-12-03: owner@example.com asked"
+        def ipr_pages(*answers):
+            asked = []
+            def f(tok, path):
+                asked.append(path)
+                n = int(path.rsplit("page=", 1)[1])
+                return _parse(*(answers[n - 1] if n <= len(answers) else ("200", json.dumps({"success": True, "result": []}))))
+            globals()["fetch"] = f
+            return asked
+        def ipg(rules, total="leave out"):
+            body = {"success": True, "result": rules}
+            if total != "leave out": body["result_info"] = {"per_page": IPR_PAGE, "total_count": total}
+            return ("200", json.dumps(body))
+        real_page = IPR_PAGE
+        try:
+            globals()["IPR_PAGE"] = 2     # two rules to a page, so three rules take two pages
+            asked = ipr_pages(ipg([ipr("203.0.113.7", notes=SECRET_NOTE), ipr("T1", target="country")], 3),
+                              ipg([ipr("2001:db8::/64", target="ip_range", mode="whitelist", notes="Home", scope="account")], 3))
+            got = ip_access_rules("t", "zid", "Acme")
+            check("rules from every page, single addresses and ranges only, sorted, with who made each",
+                  got == [{"ip": "2001:db8::/64", "mode": "whitelist", "kind": "other", "scope": "account"},
+                          {"ip": "203.0.113.7", "mode": "block", "kind": "permanent", "scope": "zone"}]
+                  and len(asked) == 2)
+            check("no note, and nothing from one, reaches the result",
+                  "owner@example.com" not in json.dumps(got) and "asked" not in json.dumps(got) and "notes" not in json.dumps(got))
+            ipr_pages(ipg([ipr("203.0.113.7"), ipr("203.0.113.8")], 3),
+                      ("403", json.dumps({"success": False, "errors": [{"code": 9109}]})))
+            check("CONTROL a page that cannot be read makes the whole list unknown, not shorter",
+                  ip_access_rules("t", "zid", "Acme") is None)
+            ipr_pages(ipg([ipr("203.0.113.7"), ipr("203.0.113.8")], 5), ipg([ipr("203.0.113.9")], 5))
+            check("CONTROL fewer rules than Cloudflare counted is unknown, not a list",
+                  ip_access_rules("t", "zid", "Acme") is None)
+            ipr_pages(ipg([ipr("203.0.113.7")]))
+            check("a short page with no count is followed by one more request, then the list ends",
+                  ip_access_rules("t", "zid", "Acme") == [{"ip": "203.0.113.7", "mode": "block", "kind": "other", "scope": "zone"}])
+        finally:
+            globals()["IPR_PAGE"] = real_page
+
+        IPRS = ("200", json.dumps({"success": True, "result": [ipr("203.0.113.7", notes=SECRET_NOTE)],
+                                   "result_info": {"per_page": 500, "total_count": 1}}))
+        globals()["fetch"] = fake_fetch([("/zones?", ZL), ("firewall_custom", NO_RULESET), ("ratelimit", NO_RULESET),
+                                         ("dns_records", DNS), ("access_rules", IPRS)])
+        os.environ["FLEET_PREFIX"] = "acme"
+        try:
+            raw = sweep("t", verbose=False)
+        finally:
+            if saved_env["FLEET_PREFIX"] is None: os.environ.pop("FLEET_PREFIX", None)
+            else: os.environ["FLEET_PREFIX"] = saved_env["FLEET_PREFIX"]
+        rep = analyse(raw, {})
+        filed = ip_rules_file(raw, "2026-12-03T06:15:00Z")
+        check("sweep: each zone's IP rules go to ip-rules.json with the zone's id and the time read",
+              filed == {"read_at": "2026-12-03T06:15:00Z", "zones": {"example.com": {"zone_id": "zid", "ip_rules": [
+                  {"ip": "203.0.113.7", "mode": "block", "kind": "permanent", "scope": "zone"}]}}})
+        check("the WAF report holds no IP rule and no address", "ip_rules" not in json.dumps(rep)
+              and not re.search(r"\d+\.\d+\.\d+\.\d+", json.dumps(rep)))
+        globals()["fetch"] = fake_fetch([("/zones?", ZL), ("firewall_custom", NO_RULESET), ("ratelimit", NO_RULESET),
+                                         ("dns_records", DNS), ("access_rules", ("403", json.dumps({"success": False, "errors": [{"code": 10000}]})))])
+        try:
+            raw = sweep("t", verbose=False); out = "returned"
+        except SystemExit as e:
+            raw, out = {}, str(e)
+        check("CONTROL sweep: IP rules that cannot be read are unknown (None) and do NOT stop the run",
+              out == "returned" and raw["example.com"]["ip_rules"] is None and raw["example.com"]["status"] == "no-entrypoint")
 
         # A zone's DNS records come a page at a time. One made-up zone: 500
         # proxied names fill the first page, and the apex, grey, is on the second.
@@ -1552,9 +1739,13 @@ def main():
               "as \"custom\".\n  Write one (docs/cloudflare-waf-standard.md) and name it with "
               "--standard, WAF_STANDARD or %s." % os.path.join(config_dir(), "waf-standard"))
     api_base()   # a bad WAF_API_BASE stops here, before the token is read
-    report = analyse(sweep(cf_token()), canon)
+    read_at = time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+    raw = sweep(cf_token())
+    report = analyse(raw, canon)
     os.makedirs(a.out, exist_ok=True)
     json.dump(report, open(os.path.join(a.out, "report.json"), "w"), indent=1)
+    ipr = ip_rules_file(raw, read_at)
+    json.dump(ipr, open(os.path.join(a.out, "ip-rules.json"), "w"), indent=1)
     counts = collections.Counter(v["klass"] for v in report.values())
     print()
     for k in ("standard", "standard-reordered", "variant", "custom", "none"):
@@ -1595,7 +1786,12 @@ def main():
     if big and len(big[0][1]) > 1:
         print("\n  largest identical group: %d zones (rules 2-5 fingerprint %s)"
               % (len(big[0][1]), big[0][0]))
+    unread_ipr = sorted(n for n, z in ipr["zones"].items() if z["ip_rules"] is None)
+    print("\n  IP Access Rules: %d on %d zone(s)%s" % (
+        sum(len(z["ip_rules"] or []) for z in ipr["zones"].values()), len(ipr["zones"]) - len(unread_ipr),
+        ("; not readable on %d: %s" % (len(unread_ipr), ", ".join(unread_ipr))) if unread_ipr else ""))
     print("\n  wrote %s" % os.path.join(a.out, "report.json"))
+    print("  wrote %s" % os.path.join(a.out, "ip-rules.json"))
     p = write_html(report, a.out)
     if p: print("  wrote %s" % p)
 

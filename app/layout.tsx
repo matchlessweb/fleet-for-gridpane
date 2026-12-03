@@ -57,13 +57,29 @@ export const viewport: Viewport = {
  *     `scrollbar-gutter: stable` too, not `overflow: scroll`: the two can
  *     report different widths, and this has to equal what the scroller
  *     reserves. Measured again on resize, because zooming changes it.
+ *  3. Loading placeholders the size of what they stand for. A filter pill's
+ *     last count and a figure's last value are kept in the browser
+ *     (components/ui/remembered-shape.ts); the pages are built ahead of time,
+ *     so the server cannot know them and draws a guess. This writes one style
+ *     rule per remembered pill (`[data-count-hold="…"]`, a width in digits)
+ *     and per figure (`[data-fig-hold="…"]::after`, an invisible copy of the
+ *     value) before anything paints, so a full load or a reload does not move
+ *     anything when hydration and then the data arrive. The app calls it again
+ *     whenever a remembered value changes.
  */
 const BOOT_SCRIPT =
   '(function(){var w=window,d=document;w.__name=w.__name||function(f){return f};' +
   'function m(){try{var e=d.createElement("div");' +
   'e.style.cssText="position:absolute;top:-999px;width:99px;height:99px;overflow-y:auto;scrollbar-gutter:stable";' +
   'd.body.appendChild(e);d.documentElement.style.setProperty("--sbw",(e.offsetWidth-e.clientWidth)+"px");d.body.removeChild(e)}catch(_){}}' +
-  'm();w.addEventListener("resize",m)})()';
+  'm();w.addEventListener("resize",m);' +
+  'w.__fleetHolds=function(){try{var h={},c="",k,v,i,j,id,s=[w.sessionStorage,w.localStorage],q=JSON.stringify;' +
+  'for(j=0;j<2;j++)for(i=0;i<s[j].length;i++){k=s[j].key(i);if(k&&(k.indexOf("fleet:counts:")===0||k.indexOf("fleet:fig:")===0))h[k]=s[j].getItem(k)}' +
+  'for(k in h){if(k.indexOf("fleet:fig:")===0){c+="[data-fig-hold="+q(k.slice(10))+"]::after{content:"+q(String(h[k]).replace(/[\\x00-\\x1f]/g," "))+"!important}";continue}' +
+  'try{v=JSON.parse(h[k])}catch(_){continue}if(!v||typeof v!=="object")continue;' +
+  'for(id in v)if(typeof v[id]==="number")c+="[data-count-hold="+q(k.slice(13)+":"+id)+"]{width:"+String(v[id]).length+"ch!important}"}' +
+  'var e=d.getElementById("fleet-holds");if(!e){e=d.createElement("style");e.id="fleet-holds";d.head.appendChild(e)}' +
+  'if(e.textContent!==c)e.textContent=c}catch(_){}};w.__fleetHolds()})()';
 
 export default function RootLayout({
   children,

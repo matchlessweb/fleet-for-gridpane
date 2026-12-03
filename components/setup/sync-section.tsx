@@ -7,11 +7,15 @@ import { useSyncRun } from "@/components/providers/sync-run-provider";
 import { useTask } from "@/components/providers/task-provider";
 import { createClient } from "@/lib/supabase/client";
 import { tie } from "@/lib/utils";
-import { syncDuration } from "@/lib/sync-runs";
+import { readUnread, syncDuration } from "@/lib/sync-runs";
 import { Button, buttonClasses, Callout, CodeBlock, Meter, PanelHeader, StatusPill } from "@/components/ui";
+import { folderNote, useFleetFolder } from "@/components/setup/fleet-folder";
+import { inFolder } from "@/lib/fleet-folder";
 
 /** Starts a sync the way the masthead's Sync button does: in this tab. */
 export const startSync = () => window.dispatchEvent(new Event("trigger_global_sync"));
+/** Read again only these sites (the ones the last sync could not read). The top bar's sync runner does it. */
+export const readAgain = (ids: number[]) => window.dispatchEvent(new CustomEvent("trigger_global_sync", { detail: { only: ids } }));
 
 const WATCH = "npm run sync:status -- --watch";
 
@@ -43,11 +47,14 @@ export function useServerCount(): number | null {
  * progress; after, how the last one ended.
  */
 export function SyncSection() {
-  const { view, loaded, available } = useSyncRun();
+  const { run, view, loaded, available } = useSyncRun();
+  const { folder } = useFleetFolder();
   const { isTaskRunning, setIsModalOpen } = useTask();
   const servers = useServerCount();
   const first = loaded && view.state === "none" && servers === 0;
   const running = view.state === "running";
+  // The sites the newest sync could not read, when it ended with gaps. They can be read again on their own.
+  const unread = !running && loaded ? readUnread(run?.unread) : [];
 
   // Only what the pill beside it does not already say.
   const meta =
@@ -108,6 +115,35 @@ export function SyncSection() {
           )
         )}
 
+        {unread.length > 0 && (
+          <div className="flex flex-col gap-3" data-setup-unread>
+            <div className="flex flex-col gap-1.5">
+              <p className="eyebrow text-faint">Not read</p>
+              <ul className="flex flex-wrap gap-x-3 gap-y-1 font-mono text-[12px] text-foreground">
+                {unread.map((u) => (
+                  <li key={u.id}>
+                    <Link href={`/sites/${u.id}`} className="underline decoration-line-strong underline-offset-2 hover:decoration-foreground">{u.url}</Link>
+                  </li>
+                ))}
+              </ul>
+              <p className="max-w-[65ch] text-[12px] leading-relaxed text-pretty text-muted-foreground">
+                {tie(`Reading just ${unread.length === 1 ? "this one" : `these ${unread.length}`} again takes ${syncDuration(unread.length)}, not a whole sync. GridPane refuses calls for about a minute after a busy spell, so give it a few minutes first.`)}
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <Button variant="solid" onClick={() => readAgain(unread.map((u) => u.id))} disabled={isTaskRunning} data-setup-read-again>
+                <RefreshCw size={14} strokeWidth={1.75} aria-hidden="true" /> {unread.length === 1 ? "Read it again" : `Read these ${unread.length} again`}
+              </Button>
+            </div>
+            <CodeBlock
+              kind="command"
+              label="Or from a terminal"
+              code={inFolder(folder, "npm run sync -- --unread")}
+              footnote={folder ? undefined : folderNote(null)}
+            />
+          </div>
+        )}
+
         {!running && loaded && (
           <div className="flex flex-wrap items-center gap-3">
             <Button variant={first ? "solid" : "ghost"} onClick={startSync} disabled={isTaskRunning} data-setup-start-sync>
@@ -120,8 +156,8 @@ export function SyncSection() {
         <CodeBlock
           kind="command"
           label="Follow a sync from a terminal"
-          code={WATCH}
-          footnote={tie("Run it in your copy of Fleet, or have your AI agent run it: it only reads. It prints a line as the sync moves and ends when the sync does. npm run sync starts one from the terminal instead; it shows here the same way.")}
+          code={inFolder(folder, WATCH)}
+          footnote={tie(`${folderNote(folder)} Or have your AI agent run it: it only reads. It prints a line as the sync moves and ends when the sync does. npm run sync starts one from the terminal instead; it shows here the same way.`)}
         />
         {first && (
           <p className="text-[12px] text-muted-foreground">

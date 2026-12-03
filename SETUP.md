@@ -248,6 +248,9 @@ Every file in `supabase/migrations/` builds it (a baseline and the files after i
 | `20261123000000_site_caching.sql` | Three columns for the site page's caching panel: the page cache's time to live, the Redis object cache and Object Cache Pro. Adds columns only; the next sync fills them. Safe to run again |
 | `20261124000000_sync_runs.sql` | A record of each sync, so every screen can show one running and how the last one ended, and so only one runs at a time. Read-only to the app's pages. Adds a table only. Safe to run again |
 | `20261130000000_waf_refreshes.sql` | A record of how each daily WAF refresh ended, so the WAF pages can say why the inventory is not newer. Read-only to the app's pages. Adds a table only. Safe to run again |
+| `20261202000000_site_vulns_backups.sql` | Two columns for the site pages: GridPane's WordPress vulnerability flag and the remote backup destinations attached to each site. Adds columns only; the next sync fills them. Safe to run again |
+| `20261202000100_sync_runs_live.sql` | Puts the sync record on the database's live feed, so a sync started anywhere shows on every open screen at once instead of within a minute. Changes no table or row. Safe to run again. The doctor cannot see whether it ran (nothing it reads changes); `npm run schema:dump` then `npm run schema:drift` can |
+| `20261202000200_sync_runs_unread.sql` | Two columns on the sync record: the sites a sync could not read, and whether a sync read everything or only those. The Setup page lists them and reads just those again (`npm run sync -- --unread` from a terminal). Adds columns only. Safe to run again |
 
 **By hand, on a Mac:** `scripts/apply-sql.sh` uses the Supabase CLI's own login from the macOS keychain, and its
 header says a person runs it, not an agent. Sign in first with `supabase login`. The project is the one named by
@@ -270,6 +273,12 @@ bash scripts/apply-sql.sh supabase/migrations/20261124000000_sync_runs.sql --dry
 bash scripts/apply-sql.sh supabase/migrations/20261124000000_sync_runs.sql
 bash scripts/apply-sql.sh supabase/migrations/20261130000000_waf_refreshes.sql --dry-run
 bash scripts/apply-sql.sh supabase/migrations/20261130000000_waf_refreshes.sql
+bash scripts/apply-sql.sh supabase/migrations/20261202000000_site_vulns_backups.sql --dry-run
+bash scripts/apply-sql.sh supabase/migrations/20261202000000_site_vulns_backups.sql
+bash scripts/apply-sql.sh supabase/migrations/20261202000100_sync_runs_live.sql --dry-run
+bash scripts/apply-sql.sh supabase/migrations/20261202000100_sync_runs_live.sql
+bash scripts/apply-sql.sh supabase/migrations/20261202000200_sync_runs_unread.sql --dry-run
+bash scripts/apply-sql.sh supabase/migrations/20261202000200_sync_runs_unread.sql
 ```
 
 A dry run ends with `✓ dry run clean: ... Nothing changed.` and a real run with `✓ applied: <file>`. Anything else
@@ -395,8 +404,9 @@ one site every 11 seconds, so 100 sites take about 18 minutes. `npm run sync` re
 prints its own estimate when it starts. `npm run sync` ends one of these ways:
 
 - `Sync complete.` Every site was read.
-- `Sync finished, except N site(s) that could not be read (the [!] lines above)`, exit code 2. GridPane refused those
-  sites. What was read is saved; run it again in a few minutes to read the rest.
+- `Sync finished, except N site(s) that could not be read: <their addresses>`, exit code 2. GridPane refused those
+  sites twice (the sync tries each refused site once more after a minute). What was read is saved. In a few minutes,
+  read just those again with `npm run sync -- --unread`, or with the button on the Setup page.
 - `[ABORTED]`, exit code 1. GridPane refused a whole list (HTTP 429). Nothing from that list was saved, but what was
   saved before it stays saved: the servers, for example, when the site list was refused. Wait a minute or two, then
   run it again.

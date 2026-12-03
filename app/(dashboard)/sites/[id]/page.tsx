@@ -7,17 +7,19 @@ import Link from "next/link";
 import { cn, getProviderName } from "@/lib/utils";
 import { createClient } from "@/lib/supabase/client";
 import { WafWhitelistGenerator } from "@/components/waf/waf-whitelist-generator";
-import { SiteLinkButtons } from "@/components/sites/site-links";
+import { SiteLinkButtons, WpButtonContent } from "@/components/sites/site-links";
 import { SsoSiteRow } from "@/components/sso/sso-controls";
 import { StagingLedger } from "@/components/sites/staging-ledger";
 import { IpBlockManager } from "@/components/security/ip-block-manager";
 import { IpAllowlistManager } from "@/components/security/ip-allowlist-manager";
 import { FirewallPanel } from "@/components/security/firewall-panel";
 import { SiteFail2BanSection, useFail2Ban, useNow } from "@/components/security/fail2ban-status";
+import { siteStatus } from "@/lib/fail2ban";
 import { SiteWafSection, useWaf } from "@/components/security/waf-status";
 import { SiteOpcacheRow, useOpcache } from "@/components/performance/opcache-status";
 import { SiteCachingSection } from "@/components/sites/site-caching";
 import { cachingColumns, cachingFromRow } from "@/lib/site-caching";
+import { destinationLabel, destinationState, readBackupDestinations, VULNS_WHERE, vulnsState } from "@/lib/site-vulns-backups";
 import { SiteZoneSection, useSiteZone, zoneLoaded } from "@/components/cloudflare/zone-posture";
 import { DetailTabs, ReportStrip } from "@/components/layout/detail-tabs";
 import {
@@ -26,6 +28,7 @@ import {
   readView,
   serverHref,
   siteCacheReport,
+  fail2BanRow,
   siteFail2BanReport,
   siteWafReport,
   siteZoneReport,
@@ -61,6 +64,10 @@ type Site = Database["public"]["Tables"]["sites"]["Row"] & {
   nginx_caching_ttl?: number | null;
   object_caching?: boolean | null;
   object_cache_pro?: boolean | null;
+  // GridPane's vulnerability flag and the remote backup destinations
+  // (supabase/migrations/20261202000000_site_vulns_backups.sql), also after the baseline.
+  wp_vulns_found?: boolean | null;
+  backup_destinations?: Database["public"]["Tables"]["sites"]["Row"]["site_customizer"];
 };
 type ServerType = Database["public"]["Tables"]["servers"]["Row"];
 
@@ -255,6 +262,8 @@ function SiteDetail({ params }: { params: Promise<{ id: string }> }) {
   // Proxy status comes from the Cloudflare inventory, not from a typed field.
   const proxy = useHostProxy(siteData?.url);
   const isProxied = proxy?.state === "proxied";
+  const vulns = vulnsState(siteData?.wp_vulns_found);
+  const destinations = readBackupDestinations(siteData?.backup_destinations);
 
   // Read once here: the tabs' dots, Overview's strip and the panels all show the same answer.
   const fail2ban = useFail2Ban(server?.id);
@@ -351,6 +360,11 @@ function SiteDetail({ params }: { params: Promise<{ id: string }> }) {
     waf: siteWafReport(waf, server?.id, siteData.url, now),
   };
 
+  // The zone this site's jails ban in: the one the server's own Cloudflare token covers, so the
+  // place a server command can block or unblock this site's visitors.
+  const f2bZone =
+    fail2ban.status === "ready" ? siteStatus(fail2BanRow(fail2ban.sites, siteData.url), fail2ban.server, fail2ban.zones, now).zone : null;
+
   return (
     <div className="flex flex-col">
       <DetailHeader
@@ -419,6 +433,21 @@ function SiteDetail({ params }: { params: Promise<{ id: string }> }) {
             )}
           </div>
 
+          {/* GridPane's scan flag is the live site's: nothing reports one for staging. */}
+          {!isStaging && (
+            <div data-vulns-row className="border-b border-border py-3">
+              <div className="flex flex-wrap items-center justify-between gap-x-4 gap-y-1">
+                <span className="eyebrow text-faint">WordPress vulnerabilities</span>
+                <StatusPill tone={vulns.tone}>{vulns.text}</StatusPill>
+              </div>
+              {siteData.wp_vulns_found === true && (
+                <p className="text-pretty mt-1.5 text-[12px] leading-relaxed text-muted-foreground">
+                  GridPane&rsquo;s scan found at least one. {tie(VULNS_WHERE)}
+                </p>
+              )}
+            </div>
+          )}
+
           <SsoSiteRow serverId={siteData.server_id} host={siteData.url} />
 
           <div className="flex items-center justify-between gap-4 border-b border-border py-3">
@@ -482,6 +511,35 @@ function SiteDetail({ params }: { params: Promise<{ id: string }> }) {
             );
           }) : (
             <EmptyState title="No backup schedules mapped to this site." />
+          )}
+
+          {!isStaging && (
+            <div data-destinations className="border-b border-border py-3">
+              <div className="flex flex-wrap items-baseline justify-between gap-x-4 gap-y-1">
+                <span className="eyebrow text-faint">Remote destinations</span>
+                {destinations === null ? (
+                  <span className="text-[12px] text-faint">not synced yet</span>
+                ) : destinations.length === 0 ? (
+                  <span className="text-[12px] text-muted-foreground">none attached</span>
+                ) : null}
+              </div>
+              {destinations && destinations.length > 0 && (
+                <ul className="mt-2 flex flex-col gap-1.5">
+                  {destinations.map((d) => {
+                    const state = destinationState(d.status);
+                    return (
+                      <li key={d.name} className="flex flex-wrap items-center justify-between gap-x-3 gap-y-1">
+                        <span className="text-[13px] font-semibold">{destinationLabel(d.name)}</span>
+                        <StatusPill tone={state.tone}>{state.text}</StatusPill>
+                      </li>
+                    );
+                  })}
+                </ul>
+              )}
+              <p className="text-pretty mt-2 text-[12px] leading-relaxed text-muted-foreground">
+                {tie("Where GridPane sends this site's remote backups. It reports whether each one is set up, not whether a backup ran.")}
+              </p>
+            </div>
           )}
         </section>
 
@@ -652,7 +710,9 @@ function SiteDetail({ params }: { params: Promise<{ id: string }> }) {
       {view === "cloudflare" && <SiteZoneSection data={zone} host={siteData.url} />}
 
       {/* This site's own three jails, from the server's agent. */}
-      {view === "fail2ban" && <SiteFail2BanSection data={fail2ban} serverId={server?.id} host={siteData.url} />}
+      {view === "fail2ban" && (
+        <SiteFail2BanSection data={fail2ban} serverId={server?.id} host={siteData.url} siteId={isStaging ? undefined : siteData.id} />
+      )}
 
       {/* The server's own firewall for this site: GridPane's 7G settings, and 8G where it is
           installed, with what each did in the last 24 hours. Then the way to make an exception. */}
@@ -731,6 +791,7 @@ function SiteDetail({ params }: { params: Promise<{ id: string }> }) {
         siteUrl={siteData.url}
         serverId={server?.id}
         isProxied={isProxied}
+        zone={f2bZone}
       />
     </div>
   );
@@ -763,7 +824,9 @@ function SiteDetailLoading({ staging, view }: { staging: boolean; view: SiteView
                 <Settings size={14} strokeWidth={1.75} /> Configuration
               </Button>
             )}
-            <Button disabled>WP Admin</Button>
+            <Button disabled>
+              <WpButtonContent sso={false} />
+            </Button>
             <Button variant="solid" disabled>
               <PlaySquare size={14} strokeWidth={1.75} /> Open site
             </Button>
@@ -779,6 +842,7 @@ function SiteDetailLoading({ staging, view }: { staging: boolean; view: SiteView
               <section>
                 <PanelHeader title="Environment" />
                 <LoadingRow label="Cloudflare" className="min-h-[46px]" />
+                <LoadingRow label="WordPress vulnerabilities" />
                 <LoadingRow label="IP address" />
                 <LoadingRow label="Hosted on" />
               </section>
@@ -787,6 +851,7 @@ function SiteDetailLoading({ staging, view }: { staging: boolean; view: SiteView
                   <PanelHeader title="Backup cadence" />
                   <LoadingRow label="" className="min-h-[46px]" />
                   <LoadingRow label="" className="min-h-[46px]" />
+                  <LoadingRow label="Remote destinations" className="min-h-[46px]" />
                 </section>
                 <section>
                   <PanelHeader title="Caching" meta="gridpane" />

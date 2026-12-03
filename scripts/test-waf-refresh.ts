@@ -70,6 +70,10 @@ const BREAKS: [string, string, (s: string) => string][] = [
   ["the bell is told as an ordinary entry", "scripts/record-waf-refresh.ts", swap('level: "warning"', 'level: "info"')],
   ["a bell that cannot be written reads as a run not recorded", "scripts/record-waf-refresh.ts", swap("if (told.error) console.error(", "if (told.error) fail(")],
   ["the ingest leaves no outcome when it holds", "scripts/ingest-waf-report.ts", swap("if (outcomeFile) {", "if (false) {")],
+  ["a rule with a note in it is stored", "scripts/waf-ip-rules.ts", swap('!sameKeys(r, ["ip", "mode", "kind", "scope"])', "false")],
+  ["a database without the columns stops the ingest", "scripts/ingest-waf-report.ts", swap("  if (ip.missing) {\n", '  if (ip.missing) {\n    fail("no ip_rules column");\n')],
+  ["IP rules left by an earlier run are stored", "scripts/ingest-waf-report.ts", swap("statSync(ipRulesPath).mtimeMs < statSync(reportPath).mtimeMs", "false")],
+  ["a zone the report did not load gets rules written", "scripts/waf-ip-rules.ts", swap("if (!zoneIds.has(z.zone_id)) continue;", "")],
 ];
 
 if (process.argv.includes("--controls")) {
@@ -268,10 +272,15 @@ console.log("B. the reasons from the audit log");
 console.log("C. the whole job, against stand-ins");
 {
   // A database: the zones on screen, the run they came from, and the new table.
-  const db: { zones: Row[]; runs: Row[]; refreshes: Row[]; earlier: Row[]; bell: Row[]; bellDown: boolean; pruned: string[]; table: boolean; loads: number } = { zones: [], runs: [], refreshes: [], earlier: [], bell: [], bellDown: false, pruned: [], table: true, loads: 0 };
+  const db: { zones: Row[]; runs: Row[]; refreshes: Row[]; earlier: Row[]; bell: Row[]; bellDown: boolean; pruned: string[]; table: boolean; loads: number; ipColumn: boolean; ipWrites: Row[] } = { zones: [], runs: [], refreshes: [], earlier: [], bell: [], bellDown: false, pruned: [], table: true, loads: 0, ipColumn: true, ipWrites: [] };
   const DB = await listen((path, method, body) => {
     const u = new URL(path, "http://x");
     const single = (r: Row | undefined) => [r ? 200 : 406, r ?? { message: "none" }] as [number, unknown];
+    if (u.pathname.endsWith("/cloudflare_zones") && method === "PATCH") {
+      if (!db.ipColumn) return [400, { code: "PGRST204", message: "Could not find the 'ip_rules' column of 'cloudflare_zones' in the schema cache" }];
+      db.ipWrites.push({ zone_id: (u.searchParams.get("zone_id") ?? "").replace(/^eq\./, ""), ...JSON.parse(body) });
+      return [200, []];
+    }
     if (u.pathname.endsWith("/cloudflare_zones")) return [200, u.searchParams.has("run_id") ? db.zones.filter((z) => z.run_id === 7) : db.zones];
     if (u.pathname.endsWith("/cloudflare_waf_runs")) return [200, db.runs];
     if (u.pathname.endsWith("/rpc/ingest_cloudflare_waf")) {
@@ -296,9 +305,10 @@ console.log("C. the whole job, against stand-ins");
   const zone = (n: number) => ({ zone_id: (++made).toString(16).padStart(32, "0"), plan: "Free", acct: "Acme", paused: false, nrules: n, ratelimit_rules: 0, version: "1", updated: "2026-11-01", profile: null, klass: n ? "custom" : "none", comparable: false, core_fp: null, order: [], order_matches: null, findings: [], reach: { reach: "proxied" },
     rules: Array.from({ length: n }, () => ({ desc: "d", action: "block", enabled: true, role: "x", chars: 4, expr: "true", expr_masked: false, clauses: ["true"] })) });
   const inventory = (body: string) => { const f = join(T, "inventory.py"); writeFileSync(f, body); return f; };
-  const writes = (report: Row) => inventory(`import json, os, sys\nos.makedirs(sys.argv[2], exist_ok=True)\nopen(os.path.join(sys.argv[2], "report.json"), "w").write(${JSON.stringify(JSON.stringify(report))})\n`);
+  const writes = (report: Row, ipRules?: string) => inventory(`import json, os, sys\nos.makedirs(sys.argv[2], exist_ok=True)\nopen(os.path.join(sys.argv[2], "report.json"), "w").write(${JSON.stringify(JSON.stringify(report))})\n` +
+    (ipRules === undefined ? "" : `open(os.path.join(sys.argv[2], "ip-rules.json"), "w").write(${JSON.stringify(ipRules)})\n`));
   const job = async (inv: string, args: string[] = []) => {
-    db.refreshes = []; db.bell = []; db.pruned = []; db.loads = 0;
+    db.refreshes = []; db.bell = []; db.pruned = []; db.loads = 0; db.ipWrites = [];
     const r = await run("/bin/bash", [join(root, "scripts/waf-refresh.sh"), ...args], { ...baseEnv, WAF_INVENTORY: inv, NEXT_PUBLIC_SUPABASE_URL: DB, SUPABASE_SERVICE_ROLE_KEY: "made-up-service-key", NODE_PATH: "" }, root);
     return { ...r, row: db.refreshes[0] as Row | undefined };
   };
@@ -352,6 +362,46 @@ console.log("C. the whole job, against stand-ins");
   onScreen(); db.table = false;
   const noTable = await job(writes({ "keep.example": zone(2), "byuser.example": zone(0), "norules.example": zone(5) }));
   t("no table yet: the run still loads, and the log says which file to apply", [noTable.code, db.loads, noTable.out.includes("20261130000000_waf_refreshes.sql"), noTable.out.includes("WAF refresh finished")], [0, 1, true, true]);
+  db.table = true;
+
+  // Each zone's IP Access Rules, from ip-rules.json beside the report.
+  const three = { "keep.example": zone(2), "byuser.example": zone(0), "norules.example": zone(5) };
+  const idOf = (n: keyof typeof three) => three[n].zone_id;
+  const rule = { ip: "203.0.113.7", mode: "block", kind: "permanent", scope: "zone" };
+  const ipFile = (zones: Row, extra: Row = {}) => JSON.stringify({ read_at: "2026-12-03T06:15:00Z", zones, ...extra });
+  const fileOf = {
+    "keep.example": { zone_id: idOf("keep.example"), ip_rules: [rule] },
+    "byuser.example": { zone_id: idOf("byuser.example"), ip_rules: [] },
+    "norules.example": { zone_id: idOf("norules.example"), ip_rules: null },
+    "notloaded.example": { zone_id: "f".repeat(32), ip_rules: [rule] },
+  };
+  onScreen();
+  const ipGood = await job(writes(three, ipFile(fileOf)));
+  const byId = Object.fromEntries(db.ipWrites.map((w) => [w.zone_id, w]));
+  t("ip rules: stored on each zone the report loaded, with the time read; a zone it did not load is left alone",
+    [ipGood.code, db.ipWrites.length, byId[idOf("keep.example")]?.ip_rules, byId[idOf("byuser.example")]?.ip_rules, byId[idOf("norules.example")]?.ip_rules, byId["f".repeat(32)], byId[idOf("keep.example")]?.ip_rules_read_at, ipGood.out.includes("ip rules    stored on 3 zones")],
+    [0, 3, [rule], [], null, undefined, "2026-12-03T06:15:00Z", true]);
+
+  onScreen(); db.ipColumn = false;
+  const ipNoColumn = await job(writes(three, ipFile(fileOf)));
+  t("ip rules: no column yet: the report still loads, the run is recorded as loaded, and the log names the file to apply",
+    [ipNoColumn.code, db.loads, ipNoColumn.row?.status, ipNoColumn.out.includes("20261203000000_cloudflare_ip_rules.sql")], [0, 1, "loaded", true]);
+  db.ipColumn = true;
+
+  onScreen();
+  const noted = { ...fileOf, "keep.example": { zone_id: idOf("keep.example"), ip_rules: [{ ...rule, notes: `Acme permanent block: ${EMAIL}` }] } };
+  const ipBad = await job(writes(three, ipFile(noted)));
+  t("ip rules: a rule carrying a note is refused: nothing stored, nothing printed from it, and the report still loads",
+    [ipBad.code, db.loads, db.ipWrites.length, ipBad.out.includes("ip rules    NOT stored"), ipBad.out.includes(EMAIL)], [0, 1, 0, true, false]);
+
+  onScreen();
+  const ipNone = await job(writes(three));
+  t("ip rules: an inventory that writes no ip-rules.json: the one an earlier run left in the folder is not stored, and the report loads",
+    [ipNone.code, db.loads, db.ipWrites.length, ipNone.out.includes("from an earlier run")], [0, 1, 0, true]);
+
+  onScreen();
+  const ipExtra = await job(writes(three, ipFile(fileOf, { owner: "someone" })));
+  t("ip rules: a file with anything else at the top is refused", [ipExtra.code, db.ipWrites.length], [0, 0]);
 }
 for (const s of servers) s.close();
 console.log(`\n${ran} checks, ${failed} failed`);
