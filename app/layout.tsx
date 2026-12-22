@@ -97,7 +97,7 @@ export default function RootLayout({
         {process.env.NODE_ENV === 'production' && (
           <script
             data-patchstack-build="true"
-            dangerouslySetInnerHTML={{ __html: 'window.__PATCHSTACK_PROD__=true;window.__PATCHSTACK_BUILD__="5b4672489b5f";' }}
+            dangerouslySetInnerHTML={{ __html: 'window.__PATCHSTACK_PROD__=true;window.__PATCHSTACK_BUILD__="2d440f039e48";' }}
           />
         )}
         {/* #endregion patchstack */}
