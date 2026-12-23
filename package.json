@@ -15,6 +15,7 @@
     "sso:install:test": "bash scripts/test-install-fleet-sso-agent.sh",
     "sso:keys:test": "bash scripts/test-sso-make-keys.sh && bash scripts/test-sso-make-keys.sh --controls",
     "agenttoken:test": "bash scripts/test-telemetry-token.sh",
+    "agentcpu:test": "bash scripts/test-telemetry-cpu.sh",
     "account:test": "node --experimental-strip-types --no-warnings scripts/test-email-change.ts && node --experimental-strip-types --no-warnings scripts/test-email-change.ts --controls",
     "servers:export": "node --experimental-strip-types --no-warnings scripts/export-servers.ts",
     "servers:test": "bash scripts/test-fleet-servers.sh",

@@ -494,6 +494,10 @@ Each server runs one small script, `/root/telemetry-agent.sh`, from root's cron 
 and its only network calls are outbound, to your Supabase project. Each call must carry that server's own token: the
 database made in step 4 refuses a report without one. So the order below matters, and it is **not** the obvious one.
 
+**CPU is an average, not a snapshot.** Each reading covers the time since the agent last ran, normally ten minutes. The
+agent keeps the previous counters in one line, `/run/<prefix>-fleet-cpu`, which a reboot clears. Its first run after an
+install or a reboot, a run by hand, and a run after more than 30 minutes of silence measure ten seconds instead.
+
 **What it leaves on the server besides itself.** To read each PHP version's code cache (OPcache), the agent keeps one
 small read-only PHP file, `/var/lib/<prefix>-fleet/opcache-probe.php` (`<prefix>` is `server.prefix` in
 `fleet.config.ts`), outside every web root, and asks that PHP version's own PHP-FPM pool to run it through its local

@@ -71,8 +71,47 @@ if [ "$OS_TYPE" = "Darwin" ]; then
     TOP_B64="${TOP_B64}|AGENT_V1"
 else
     # Linux (GridPane Ubuntu) Production Mode
-    IDLE_CPU=$(top -bn2 | grep "Cpu(s)" | tail -n 1 | awk '{for(i=1;i<=NF;i++) if($i=="id" || $i=="id,") print $(i-1)}')
-    CPU_USAGE=$(awk "BEGIN {print 100 - $IDLE_CPU}")
+    # CPU: the AVERAGE since this agent last ran, not a snapshot. Cron starts
+    # this script in the same second as the server's other jobs, so a reading of
+    # a few seconds caught that burst every time: a server averaging 6% was shown
+    # at 56%. /proc/stat counts CPU time since boot, so the difference between
+    # two runs is the whole ten minutes. Busy is everything but idle, as before.
+    # The last counters are kept in /run, which a reboot empties, as it does them.
+    CPU_STAT="${FLEET_CPU_STAT:-/proc/stat}"
+    CPU_UPTIME="${FLEET_CPU_UPTIME:-/proc/uptime}"
+    CPU_STATE="${FLEET_CPU_STATE:-/run/__FLEET_PREFIX__-fleet-cpu}"
+    CPU_WAIT="${FLEET_CPU_WAIT:-10}"
+    # "<seconds up> <total ticks> <idle ticks>". Guest time is already in user.
+    cpu_counters() {
+        awk 'FNR==NR {up=int($1); next}
+             $1=="cpu" {for(i=2;i<=9;i++) t+=$i; printf "%d %.0f %.0f\n", up, t, $5; exit}' "$CPU_UPTIME" "$CPU_STAT"
+    }
+    # Prints nothing when the counters did not move forward.
+    cpu_busy() {
+        awk -v a="$1" -v b="$2" 'BEGIN {split(a,x," "); split(b,y," "); d=y[2]-x[2]; if(d<=0) exit
+            p=100*(1-(y[3]-x[3])/d); if(p<0) p=0; if(p>100) p=100; printf "%.2f", p}'
+    }
+    CPU_NOW=$(cpu_counters)
+    CPU_LAST=$(head -n 1 "$CPU_STATE" 2>/dev/null)
+    [[ "$CPU_LAST" =~ ^[0-9]+\ [0-9]+\ [0-9]+$ ]] || CPU_LAST=""
+    CPU_AGE=-1
+    [ -n "$CPU_LAST" ] && CPU_AGE=$(( ${CPU_NOW%% *} - ${CPU_LAST%% *} ))
+    CPU_USAGE=""
+    # Under a minute is a run by hand; over 30 minutes, the agent had stopped.
+    if [ "$CPU_AGE" -ge 60 ] && [ "$CPU_AGE" -le 1800 ]; then
+        CPU_USAGE=$(cpu_busy "$CPU_LAST" "$CPU_NOW")
+    fi
+    # Nothing usable to compare with (first run, reboot): measure a short while.
+    if [ -z "$CPU_USAGE" ]; then
+        sleep "$CPU_WAIT"
+        CPU_USAGE=$(cpu_busy "$CPU_NOW" "$(cpu_counters)")
+        CPU_USAGE=${CPU_USAGE:-0}
+    fi
+    # A run by hand leaves the saved counters alone, so the next run from cron
+    # still covers its full ten minutes.
+    if [ "$CPU_AGE" -lt 0 ] || [ "$CPU_AGE" -ge 60 ]; then
+        (umask 077; printf '%s\n' "$CPU_NOW" > "$CPU_STATE.new" && mv -f "$CPU_STATE.new" "$CPU_STATE") 2>/dev/null
+    fi
     
     RAM_TOTAL=$(free -m | awk '/Mem:/ {print $2}')
     RAM_USED=$(free -m | awk '/Mem:/ {print $3}')
