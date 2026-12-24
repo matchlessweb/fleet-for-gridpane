@@ -3,6 +3,7 @@ import { getPatchstackProtection, screenPatchstackResponse } from "../../../../p
 import { createClient } from "@supabase/supabase-js";
 import { NextResponse } from "next/server";
 import { refuseUnlessStrong } from "@/lib/api-guard";
+import { retryAfterSeconds } from "@/lib/paced-changes";
 
 export async function POST(request: Request) {
   // #region patchstack-next-route
@@ -44,6 +45,7 @@ export async function POST(request: Request) {
       stage?: "gridpane" | "cache";
       status?: number;
       error?: string;
+      retryAfter?: number | null;
     }> = [];
 
     for (const res of resolutions) {
@@ -84,7 +86,17 @@ export async function POST(request: Request) {
            stage: "gridpane",
            status: gpResponse.status,
            error: errorText.slice(0, 300),
+           ...(gpResponse.status === 429 && {
+             retryAfter: retryAfterSeconds(
+               gpResponse.headers.get("retry-after-endpoint"),
+               gpResponse.headers.get("retry-after")
+             ),
+           }),
          });
+
+         // Too many requests: the page waits and sends this change again, and logs it
+         // if GridPane never takes it. An error here would report a change that lands.
+         if (gpResponse.status === 429) continue;
 
          await supabase.from("system_logs").insert({
             level: "error",

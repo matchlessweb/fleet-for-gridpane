@@ -68,7 +68,7 @@
     "f2bactions:test": "node --experimental-strip-types --no-warnings scripts/test-fail2ban-actions.ts && node --experimental-strip-types --no-warnings scripts/test-fail2ban-actions.ts --controls",
     "config:test": "node --experimental-strip-types --no-warnings scripts/test-fleet-config.ts",
     "stored:test": "node --experimental-strip-types --no-warnings scripts/test-stored-value.ts",
-    "schedules:test": "node --experimental-strip-types --no-warnings scripts/test-schedule-field.ts",
+    "schedules:test": "node --experimental-strip-types --no-warnings scripts/test-schedule-field.ts && node --experimental-strip-types --no-warnings scripts/test-paced-changes.ts && node --experimental-strip-types --no-warnings scripts/test-paced-changes.ts --controls",
     "names:test": "bash scripts/test-fleet-names.sh",
     "doctor": "node scripts/doctor.mjs",
     "doctor:test": "node scripts/test-doctor.mjs && node scripts/test-doctor.mjs --controls",

@@ -35,6 +35,15 @@ export function scheduleField(value: unknown): string | null {
   return String(value);
 }
 
+/** A schedule as a cron line, in UTC. An hourly schedule runs at its own minute, not at :00. */
+export function cronFor(s: Omit<ScheduleLike, "id">): string {
+  const n = (v: string | null | undefined) => parseInt(v || "0", 10) || 0;
+  if (s.bup_schedule === "hourly") return `${n(s.minute)} * * * *`;
+  if (s.bup_schedule === "daily") return `${n(s.minute)} ${n(s.hour)} * * *`;
+  if (s.bup_schedule === "weekly") return `${n(s.minute)} ${n(s.hour)} * * ${n(s.day)}`;
+  return "0 0 * * *";
+}
+
 /** A schedule paired with the server it runs on — resolved by the caller,
  *  since the join lives in the page's `sites` map. */
 export type PlacedSchedule = ScheduleLike & { server_id: number | string | null | undefined };

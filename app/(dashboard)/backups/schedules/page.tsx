@@ -6,6 +6,7 @@ import { ArrowRight, RefreshCw, ShieldCheck } from "lucide-react";
 import { createClient } from "@/lib/supabase/client";
 import { Database } from "@/lib/database.types";
 import {
+  cronFor,
   detectOverlaps,
   findPlanConflict,
   generatePlan as buildStaggerPlan,
@@ -14,6 +15,7 @@ import {
   type ScheduleLike,
   type PlanEntry,
 } from "@/lib/backup-schedules";
+import { onlyMoves, sendPaced, type ChangeOutcome } from "@/lib/paced-changes";
 import { usePersistedState } from "@/lib/use-persisted-state";
 import { readSavedSort, writeSavedSort } from "@/lib/saved-sort";
 import { useTask } from "@/components/providers/task-provider";
@@ -147,13 +149,6 @@ function SchedulesContent({ params: searchParams }: { params: URLSearchParams | 
     return "Local Storage";
   };
 
-  const getCronFormat = (s: Schedule) => {
-    if (s.bup_schedule === "hourly") return `0 * * * *`;
-    if (s.bup_schedule === "daily") return `${parseInt(s.minute || '0')} ${parseInt(s.hour || '0')} * * *`;
-    if (s.bup_schedule === "weekly") return `${parseInt(s.minute || '0')} ${parseInt(s.hour || '0')} * * ${parseInt(s.day || '0')}`;
-    return "0 0 * * *";
-  };
-
   const formatSchedule = (s: Schedule) => {
     if (s.bup_schedule === "hourly") return `Hourly at minute :${s.minute?.padStart(2, '0') || "00"}`;
     if (s.bup_schedule === "daily") return `Daily at ${s.hour?.padStart(2, '0') || "00"}:${s.minute?.padStart(2, '0') || "00"} UTC`;
@@ -247,7 +242,7 @@ function SchedulesContent({ params: searchParams }: { params: URLSearchParams | 
     const keptStrings: string[] = [];
     const changedStrings: string[] = [];
 
-    const fullResolutions = staggeredPlan.map(plan => {
+    const planned = staggeredPlan.map(plan => {
       const original = schedules.find(s => s.id === plan.id);
 
       const site = original?.site_id ? sites[original.site_id.toString()] : null;
@@ -274,6 +269,9 @@ function SchedulesContent({ params: searchParams }: { params: URLSearchParams | 
         day: plan.day
       };
     }).filter(r => r.site_id && r.bup_schedule);
+    // The site that keeps its slot is not sent: it would use up one of the two
+    // changes a minute that GridPane accepts.
+    const fullResolutions = onlyMoves(planned, schedules);
 
     const keptPart = keptStrings.length > 0 ? `Kept original schedule for ${keptStrings.join(', ')}.` : '';
     const changedPart = changedStrings.length > 0 ? `Adjusted ${changedStrings.join(' | ')}.` : '';
@@ -282,56 +280,63 @@ function SchedulesContent({ params: searchParams }: { params: URLSearchParams | 
     // Only the schedules GridPane actually accepted may be written into local
     // state; the old code rewrote every row on any 200, showing times that
     // existed in neither GridPane nor Supabase.
-    let syncedIds = new Set<number>();
+    const syncedIds = new Set<number>();
 
     await runGenericTask(
       fullResolutions.length,
       ["Initializing algorithmic staggered offset resolution...", "Resolving dependencies across impacted Node matrix..."],
       async (log, updateProgress) => {
-        let completed = 0;
+        const urlOf = (r: (typeof fullResolutions)[number]) =>
+          sites[r.site_id?.toString() || ""]?.url || `schedule ${r.id}`;
+        let failedCount = 0;
 
-        log(`Transmitting dynamic schedules to GridPane API infrastructure...`);
+        log(`Sending ${fullResolutions.length} change(s) to GridPane, one at a time. Keep this tab open until it finishes.`);
 
-        const res = await fetch("/api/backups/resolve", {
-           method: "POST",
-           headers: { "Content-Type": "application/json" },
-           body: JSON.stringify({ resolutions: fullResolutions })
+        const results = await sendPaced(fullResolutions, {
+          wait: (seconds) => new Promise(r => setTimeout(r, seconds * 1000)),
+          send: async (change): Promise<ChangeOutcome> => {
+            try {
+              const res = await fetch("/api/backups/resolve", {
+                method: "POST",
+                headers: { "Content-Type": "application/json" },
+                body: JSON.stringify({ resolutions: [change] })
+              });
+              const body = await res.json().catch(() => null);
+              // Trust the per-schedule outcome, not the HTTP call completing. With no
+              // outcome the route turned the request away, and would turn away the rest.
+              const outcome = Array.isArray(body?.results) ? body.results[0] : null;
+              return outcome ?? { ok: false, stop: true, status: res.status, error: body?.error };
+            } catch (err) {
+              return { ok: false, stop: true, error: err instanceof Error ? err.message : String(err) };
+            }
+          },
+          onWait: (seconds, why, change) =>
+            log(why === "gap"
+              ? `Waiting ${seconds}s before ${urlOf(change)} (GridPane limits schedule changes).`
+              : `GridPane is rate limiting. Trying ${urlOf(change)} again in ${seconds}s.`),
+          onResult: ({ change, outcome }, done) => {
+            if (outcome.ok) {
+              syncedIds.add(change.id);
+              log(`Moved ${urlOf(change)}.`);
+            } else {
+              failedCount++;
+              log(outcome.stage === "cache"
+                ? `${urlOf(change)}: GridPane accepted it, local cache did not update`
+                : `REJECTED: ${urlOf(change)}${outcome.status ? ` (HTTP ${outcome.status})` : ""}${outcome.stop && outcome.error ? ` — ${outcome.error}` : ""}`);
+            }
+            updateProgress(done, syncedIds.size, failedCount);
+          },
         });
 
-        const body = await res.json().catch(() => null);
-        // Trust the per-schedule outcomes, not the HTTP call completing. This
-        // route used to answer 200/success even when GridPane rejected every
-        // change, and the line below cheerfully reported a clean sweep.
-        const outcomes: Array<{ id: number; ok: boolean; stage?: string; status?: number }> =
-          Array.isArray(body?.results) ? body.results : [];
-        const okIds = new Set(outcomes.filter(o => o.ok).map(o => o.id));
-        const failed = outcomes.filter(o => !o.ok);
-        syncedIds = okIds;
+        const unsent = fullResolutions.slice(results.length);
+        if (unsent.length > 0) log(`Stopped. Not sent: ${unsent.map(urlOf).join(", ")}.`);
+        const notMoved = [...results.filter(r => !r.outcome.ok).map(r => r.change), ...unsent];
 
-        for (let i = 0; i < fullResolutions.length; i++) {
-           await new Promise(r => setTimeout(r, 600)); // UI smoothing
-           completed++;
-           updateProgress(completed, okIds.size, failed.length);
-        }
-
-        if (failed.length > 0) {
-           for (const f of failed) {
-              const site = sites[fullResolutions.find(r => r.id === f.id)?.site_id?.toString() || ""];
-              log(`REJECTED: ${site?.url || `schedule ${f.id}`}${f.status ? ` (HTTP ${f.status})` : ""}${f.stage === "cache" ? " — GridPane accepted it, local cache did not update" : ""}`);
-           }
-        }
-
-        if (!res.ok && okIds.size === 0) {
-           log(body?.message || "GridPane API proxy failure detected. Check System Logs.");
-           window.dispatchEvent(new Event("system_logs_updated"));
-           throw new Error(body?.message || "No schedules were changed. See System Logs.");
-        }
-
-        log(body?.message || `Synced ${okIds.size} schedule(s).`);
+        log(`Synced ${syncedIds.size} of ${fullResolutions.length} change(s).`);
 
         await supabase.from("system_logs").insert({
-          level: failed.length > 0 ? "warning" : "success",
-          message: failed.length > 0 ? `${verboseLog} — ${failed.length} of ${fullResolutions.length} REJECTED by GridPane.` : verboseLog,
+          level: notMoved.length > 0 ? "warning" : "success",
+          message: notMoved.length > 0 ? `${verboseLog} — ${notMoved.length} of ${fullResolutions.length} did not complete: ${notMoved.map(urlOf).join(", ")}.` : verboseLog,
           site_url: "Dashboard Auto-Resolver"
         });
         window.dispatchEvent(new Event("system_logs_updated"));
@@ -479,7 +484,7 @@ function SchedulesContent({ params: searchParams }: { params: URLSearchParams | 
       header: "Cron",
       skeleton: "w-20",
       className: "max-lg:hidden",
-      cell: (r) => <Copyable value={getCronFormat(r.schedule)} what="cron schedule" className={r.isConflicting ? "text-[11.5px] text-warning [&>button]:-my-1" : "text-[11.5px] text-muted-foreground [&>button]:-my-1"} />,
+      cell: (r) => <Copyable value={cronFor(r.schedule)} what="cron schedule" className={r.isConflicting ? "text-[11.5px] text-warning [&>button]:-my-1" : "text-[11.5px] text-muted-foreground [&>button]:-my-1"} />,
     },
     {
       id: "destination",
