@@ -43,6 +43,8 @@ setup() {  # a small repository: private settings beside their examples, and not
   echo "{ \"siteUuid\": \"$SECRET-site\" }" > "$T/src/.patchstackrc.json"
   # Patchstack's install and build steps, which the public copy leaves out, beside a script it keeps
   printf '%s\n' '{' '  "name": "fleet",' '  "scripts": {' '    "build": "next build",' '    "postinstall": "patchstack-connect scan",' '    "prebuild": "patchstack-connect scan && patchstack-connect map --upload",' '    "postbuild": "patchstack-connect mark-build"' '  }' '}' > "$T/src/package.json"
+  # npm's lockfile: the project's own note that it has an install script, and a package's
+  printf '%s\n' '{' '  "name": "fleet",' '  "packages": {' '    "": {' '      "name": "fleet",' '      "hasInstallScript": true' '    },' '    "node_modules/tool": {' '      "version": "1.0.0",' '      "hasInstallScript": true' '    }' '  }' '}' > "$T/src/package-lock.json"
   mkdir -p "$T/src/app"; printf '%s\n' "<body>" "{/* BEGIN :patchstack-widget */}" "<script data-site-uuid=\"$SECRET-site\"></script>" "{/* END :patchstack-widget */}" "</body>" > "$T/src/app/layout.tsx"
   git init -q -b main "$T/src" && G add -A && G commit -q -m "first" || { echo "could not build the test repository"; exit 1; }
 }
@@ -51,7 +53,7 @@ checks() {
   echo "A dry run on a repository whose private details are all covered by the rules:"
   setup; run --check
   ok "ends clean, exit 0" "$LAST/$RC" "export_public=clean/0"
-  has "says what it copied and what the rules did" "$OUT" "21 files copied, 2 left out, 6 replaced by their example, 2 trimmed, 3 npm scripts left out; 21 files in the export"
+  has "says what it copied and what the rules did" "$OUT" "22 files copied, 2 left out, 6 replaced by their example, 2 trimmed, 3 npm scripts left out; 22 files in the export"
   has "the gate looked, with the list" "$OUT" "1 of your own terms"
   has "and says the temporary folder is gone" "$OUT" "The temporary folder is removed"
 
@@ -72,6 +74,7 @@ checks() {
   ok "the widget tag naming the site is cut out of the layout" "$(tr '\n' '|' < "$T/out/app/layout.tsx")" "<body>|</body>|"
   ok "Patchstack's install and build steps are left out of package.json, the rest kept as it was" "$(cat "$T/out/package.json")" "$(printf '%s\n' '{' '  "name": "fleet",' '  "scripts": {' '    "build": "next build"' '  }' '}')"
   ok "no script in the copy runs patchstack-connect" "$(grep -c patchstack-connect "$T/out/package.json")" "0"
+  ok "the lockfile no longer says the project has an install script, and is otherwise as it was" "$(cat "$T/out/package-lock.json")" "$(printf '%s\n' '{' '  "name": "fleet",' '  "packages": {' '    "": {' '      "name": "fleet"' '    },' '    "node_modules/tool": {' '      "version": "1.0.0",' '      "hasInstallScript": true' '    }' '  }' '}')"
   ok "the source's package.json is untouched" "$(grep -c patchstack-connect "$T/src/package.json")" "3"
   ok "the private name is nowhere in the folder" "$(grep -rl "$SECRET" "$T/out" | wc -l | tr -d ' ')" "0"
   ok "no repository is made" "$(yes_no '[ ! -e "$T/out/.git" ]')" "yes"
@@ -136,6 +139,13 @@ checks() {
   setup; echo "{ not json" > "$T/src/package.json"; G add package.json; G commit -q -m "bad json"
   run --check
   ok "a package.json it cannot read stops it" "$LAST/$RC" "export_public=failed/1"
+
+  setup; node -e 'const f=process.argv[1],p=require(f);p.scripts.preinstall="node check.js";require("fs").writeFileSync(f,JSON.stringify(p,null,2)+"\n")' "$T/src/package.json"; G add package.json; G commit -q -m "another install script"
+  run "$T/out" --no-gate-test
+  ok "with an install script still there, the lockfile keeps its note" "$LAST/$RC/$(cmp -s "$T/out/package-lock.json" "$T/src/package-lock.json" && echo same)" "export_public=clean/0/same"
+  setup; echo "{ not json" > "$T/src/package-lock.json"; G add package-lock.json; G commit -q -m "bad lockfile"
+  run --check
+  ok "a lockfile it cannot read stops it" "$LAST/$RC" "export_public=failed/1"
 
   echo "Could not look is never a pass:"
   setup; OUT="$(bash "$EXPORT" --source "$T/src" --denylist "$T/no-such-list" --check 2>&1)"; RC=$?; LAST="$(printf '%s\n' "$OUT" | tail -1)"
@@ -210,6 +220,9 @@ if [ "${1:-}" = "--controls" ]; then
   try "drop-script rules are not carried out"          's.replace("delete p.scripts[n];", "")'
   try "a missing npm script stops the export"         's.replace("process.exit(8);delete", "process.exit(3);delete")'
   try "package.json loses its indentation"            's.replace("JSON.stringify(p,null,ind)", "JSON.stringify(p)")'
+  try "the lockfile keeps a note that is no longer true" 's.replace("delete r.hasInstallScript;", "")'
+  try "the lockfile loses a note that is still true"   's.replace(".some(k=>s[k])||", ".some(k=>false)||")'
+  try "a lockfile it cannot read is let through"      's.replace("case \"$RC\" in 0|8) ;; *)", "case \"$RC\" in *) ;; no)")'
   try "a package.json it cannot read is let through"  's.replace("*) echo \"$RULES:$N: could not take the npm script", "*) :; echo \"$RULES:$N: could not take the npm script").replace("Stopping.\" >&2; finish failed 1;;\n        esac", "Stopping.\" >&2;;\n        esac")'
   try "an unknown option is ignored"                  's.replace("--*) usage \"Unknown option: $1\";;", "--*) ;;")'
   echo "controls: $CAUGHT caught, $MISSED missed, of $((CAUGHT+MISSED))"

@@ -139,6 +139,12 @@ while IFS= read -r line || [ -n "$line" ]; do
     *) echo "$RULES:$N: unknown rule '$1' (drop, use … as …, cut, drop-script)." >&2; finish failed 1;;
   esac
 done < "$RULES"
+# npm's lockfile notes that the project has an install script. With the last one left out, the
+# note is wrong, and the first `npm install` in the copy would change the file. Exit 8: nothing to do.
+if [ "$SCRIPTS" -gt 0 ] && [ -f "$OUT/package-lock.json" ]; then
+  node -e 'const fs=require("fs"),[,m,f]=process.argv,s=JSON.parse(fs.readFileSync(m,"utf8")).scripts||{},t=fs.readFileSync(f,"utf8"),l=JSON.parse(t),r=(l.packages||{})[""];if(["preinstall","install","postinstall"].some(k=>s[k])||!r||!r.hasInstallScript)process.exit(8);delete r.hasInstallScript;const ind=(t.match(/\n([ \t]+)"/)||[,"  "])[1];fs.writeFileSync(f,JSON.stringify(l,null,ind)+(t.endsWith("\n")?"\n":""))' "$OUT/package.json" "$OUT/package-lock.json"; RC=$?
+  case "$RC" in 0|8) ;; *) echo "Could not read package-lock.json to match it to the scripts left out. Stopping." >&2; finish failed 1;; esac
+fi
 LEFT="$(find "$OUT" -type f | wc -l | tr -d ' ')"
 echo "Exported $FROM: $COPIED files copied, $DROPPED left out, $USED replaced by their example, $CUT trimmed, $SCRIPTS npm scripts left out; $LEFT files in the export."
 
